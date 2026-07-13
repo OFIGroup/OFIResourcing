@@ -1,0 +1,396 @@
+import xlsx from 'xlsx';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { db, initSchema } from './db.js';
+import { excelToISO as toISO } from './dates.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const PALETTE = [
+  '#4e79a7', '#59a14f', '#9c6dab', '#e15759', '#f28e2b', '#76b7b2',
+  '#edc948', '#b07aa1', '#ff9da7', '#9c755f', '#86bcb6', '#d37295',
+  '#a0cbe8', '#8cd17d', '#b6992d', '#499894', '#fabfd2', '#79706e',
+];
+function colorFor(i) {
+  return PALETTE[i % PALETTE.length];
+}
+
+// Section headers that act as top-level categories rather than projects.
+const CATEGORY_HINTS = ['OVERHEADS', 'CURRENT PROJECTS', 'FUTURE PROSPECTS', 'TRAINING REQUESTS'];
+
+function cleanJob(v) {
+  if (v === null || v === undefined || v === '') return null;
+  if (typeof v === 'number') return String(Math.round(v));
+  return String(v).trim();
+}
+
+/**
+ * Parse the OFI resourcing workbook into { engineers, projects, allocations }.
+ */
+export function parseResourcing(filePath) {
+  const wb = xlsx.readFile(filePath); // raw serials; excelToISO handles conversion
+  const ws = wb.Sheets['OFI Engineering Resourcing'] || wb.Sheets[wb.SheetNames[0]];
+  const rows = xlsx.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
+
+  // Header is row 1 (index 0): Site, PM, Job Number, Hard Deadline, Task Name,
+  // Assigned To, % allocation, Start, Finish, Duration, % Complete, Comments, Status, Predecessors
+  const COL = { site: 0, pm: 1, job: 2, deadline: 3, task: 4, assignee: 5, pct: 6, start: 7, finish: 8, dur: 9, complete: 10, comments: 11, status: 12, predecessors: 13 };
+
+  const engineers = new Map();      // name -> {name, ...}
+  const projects = [];              // {key, job_number, name, pm, site, category, deadline, status}
+  const projectByKey = new Map();
+  const allocations = [];
+
+  let currentCategory = null;
+  let currentProject = null;
+
+  const ensureProject = (job, name, pm, site, deadline, status) => {
+    const key = (job || '') + '|' + (name || '');
+    if (projectByKey.has(key)) return projectByKey.get(key);
+    const p = {
+      key,
+      job_number: job,
+      name: name || (job ? `Job ${job}` : 'Unassigned'),
+      pm: pm || null,
+      site: site || null,
+      category: currentCategory,
+      hard_deadline: deadline ? toISO(deadline) : null,
+      status: status || null,
+    };
+    projects.push(p);
+    projectByKey.set(key, p);
+    return p;
+  };
+
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r] || [];
+    const get = (c) => {
+      const v = row[c];
+      return v === null || v === undefined || (typeof v === 'string' && v.trim() === '') ? null : v;
+    };
+    const site = get(COL.site);
+    const pm = get(COL.pm);
+    const job = cleanJob(get(COL.job));
+    const task = get(COL.task) ? String(get(COL.task)).trim() : null;
+    const assignee = get(COL.assignee) ? String(get(COL.assignee)).trim() : null;
+    const pctRaw = get(COL.pct);
+    const start = get(COL.start);
+    const finish = get(COL.finish);
+    const complete = get(COL.complete);
+    const comments = get(COL.comments) ? String(get(COL.comments)).trim() : null;
+    const status = get(COL.status) ? String(get(COL.status)).trim() : null;
+    const predecessors = get(COL.predecessors) ? String(get(COL.predecessors)).trim() : null;
+
+    if (!task && !assignee && !job) continue; // blank spacer row
+
+    if (assignee) {
+      // ----- ALLOCATION ROW -----
+      // External / placeholder detection
+      const isExternal = /advanced mechanix/i.test(assignee);
+      if (!engineers.has(assignee)) {
+        engineers.set(assignee, { name: assignee, is_external: isExternal ? 1 : 0 });
+      }
+      // Project context: own job number wins, else inherit current project.
+      let proj;
+      if (job) {
+        proj = ensureProject(job, currentProject?.name || task, pm, site, null, status);
+      } else if (currentProject) {
+        proj = currentProject;
+      } else {
+        proj = ensureProject(null, currentCategory || 'General', pm, site, null, null);
+      }
+      const pct = pctRaw === null ? 100 : Math.round(Number(pctRaw) * 100);
+      allocations.push({
+        engineer: assignee,
+        projectKey: proj.key,
+        task_name: task,
+        percent: Number.isFinite(pct) ? pct : 100,
+        start_date: start ? toISO(start) : null,
+        end_date: finish ? toISO(finish) : null,
+        percent_complete: complete ? Math.round(Number(complete) * 100) : 0,
+        status,
+        comments,
+        predecessors,
+      });
+      continue;
+    }
+
+    if (job && !assignee) {
+      // ----- PROJECT HEADER -----
+      currentProject = ensureProject(job, task, pm, site, get(COL.deadline), status);
+      continue;
+    }
+
+    if (task && !job && !assignee) {
+      // ----- SECTION / CATEGORY or job-less project header -----
+      const upper = task.toUpperCase();
+      const looksCategory = CATEGORY_HINTS.some((h) => upper.includes(h)) || (upper === task && task.split(' ').length <= 3);
+      if (looksCategory) {
+        currentCategory = task;
+        currentProject = null;
+      } else {
+        currentProject = ensureProject(null, task, pm, site, get(COL.deadline), status);
+      }
+    }
+  }
+
+  return {
+    engineers: [...engineers.values()],
+    projects,
+    allocations,
+  };
+}
+
+// flexible column getter (case-insensitive header match against a list of aliases)
+function rowGet(row, names) {
+  for (const k of Object.keys(row)) {
+    const lk = k.toLowerCase().trim();
+    if (names.some((n) => lk === n)) return row[k];
+  }
+  return null;
+}
+function pctVal(v) {
+  if (v === null || v === undefined || v === '') return 100;
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 100;
+  return Math.round(n <= 2 ? n * 100 : n); // fractions (0.5) vs whole percents (50)
+}
+
+/** Parse the optional extra sheets (null if absent). */
+export function parseExtras(filePath) {
+  const wb = xlsx.readFile(filePath);
+  const read = (name) => (wb.Sheets[name] ? xlsx.utils.sheet_to_json(wb.Sheets[name], { raw: true, defval: null }) : null);
+  return {
+    leave: read('Leave'), unavailability: read('Unavailability'), requirements: read('Requirements'),
+    resources: read('Resources'), projects: read('Projects'), roles: read('Roles'), delays: read('Delays'),
+  };
+}
+
+/**
+ * Import parsed data into the database. Wipes existing engineers/projects/allocations.
+ * Leave / Unavailability / Requirements are replaced only if those sheets are present.
+ */
+export function importResourcing(filePath, opts = {}) {
+  const details = opts.details !== false; // include Resources/Projects/Roles detail sheets unless explicitly disabled
+  initSchema();
+  const data = parseResourcing(filePath);
+  const extras = parseExtras(filePath);
+
+  const tx = db.transaction(() => {
+    db.exec('DELETE FROM allocations; DELETE FROM projects; DELETE FROM engineers;');
+
+    const insEng = db.prepare(
+      `INSERT INTO engineers(name, email, is_external, color, sort_order) VALUES(?,?,?,?,?)`
+    );
+    // The schedule's "Assigned To" is written as a bare email (so it resolves in Smartsheet). Build an
+    // email→name map from the Resources sheet so an emailed assignee maps back to the real person on import.
+    const emailToName = new Map();
+    if (extras.resources) for (const r of extras.resources) {
+      const nm = (rowGet(r, ['name', 'employee name', 'engineer']) || '').toString().trim();
+      const em = (rowGet(r, ['email']) || '').toString().trim().toLowerCase();
+      if (nm && em) emailToName.set(em, nm);
+    }
+    const resolveName = (tok) => { const s = (tok || '').toString().trim(); return s.includes('@') && emailToName.has(s.toLowerCase()) ? emailToName.get(s.toLowerCase()) : s; };
+
+    const engId = new Map(); // keyed by BOTH the assignee token (may be an email) and the real name
+    data.engineers
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .forEach((e, i) => {
+        const token = e.name, real = resolveName(token);
+        if (engId.has(real)) { engId.set(token, engId.get(real)); return; }
+        const email = String(token).includes('@') ? String(token).trim() : null;
+        const info = insEng.run(real, email, e.is_external, colorFor(i), i);
+        engId.set(real, info.lastInsertRowid);
+        engId.set(token, info.lastInsertRowid);
+      });
+
+    const insProj = db.prepare(
+      `INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order)
+       VALUES(?,?,?,?,?,?,?,?,?)`
+    );
+    const projId = new Map();
+    data.projects.forEach((p, i) => {
+      const info = insProj.run(p.job_number, p.name, p.pm, p.site, p.category, p.status, p.hard_deadline, colorFor(i + 3), i);
+      projId.set(p.key, info.lastInsertRowid);
+    });
+
+    const insAlloc = db.prepare(
+      `INSERT INTO allocations(engineer_id, project_id, task_name, role, percent, start_date, end_date, percent_complete, status, comments, predecessors, updated_by)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?, 'import')`
+    );
+    let scheduled = 0;
+    for (const a of data.allocations) {
+      const eid = engId.get(a.engineer);
+      const pid = projId.get(a.projectKey);
+      if (!eid || !pid) continue;
+      // the spreadsheet's task name is effectively the role (e.g. "Senior Engineer", "Drafting")
+      insAlloc.run(eid, pid, a.task_name, a.task_name, a.percent, a.start_date, a.end_date, a.percent_complete, a.status, a.comments, a.predecessors);
+      if (a.start_date && a.end_date) scheduled++;
+    }
+
+    // (Roles are a curated standard list — we no longer add raw task names to it on import.)
+
+    // ---- optional extra sheets ----
+    let nextOrder = data.engineers.length;
+    const ensureEng = (name) => {
+      if (!name) return null;
+      if (engId.has(name)) return engId.get(name);
+      const info = insEng.run(name, null, 0, colorFor(nextOrder), nextOrder);
+      nextOrder++;
+      engId.set(name, info.lastInsertRowid);
+      return info.lastInsertRowid;
+    };
+    const jobToId = new Map();
+    const nameToId = new Map();
+    data.projects.forEach((p) => {
+      const id = projId.get(p.key);
+      if (p.job_number) jobToId.set(String(p.job_number), id);
+      nameToId.set(p.name, id);
+    });
+
+    const counts = { scheduled, leave: 0, unavailability: 0, requirements: 0, resourcesDetailed: 0, projectsDetailed: 0, roles: 0, delays: 0 };
+
+    if (extras.leave) {
+      db.exec('DELETE FROM leave');
+      const ins = db.prepare(`INSERT INTO leave(engineer_id, type, description, start_date, end_date, percent, approval_status, approver, comments) VALUES(?,?,?,?,?,?,?,?,?)`);
+      for (const r of extras.leave) {
+        const eid = ensureEng((rowGet(r, ['employee name', 'engineer', 'name', 'assigned to']) || '').toString().trim());
+        const s = toISO(rowGet(r, ['start date', 'start']));
+        const e = toISO(rowGet(r, ['end date', 'finish', 'end']));
+        if (!eid || !s || !e) continue;
+        ins.run(eid,
+          rowGet(r, ['type of leave', 'type']) || 'Annual Leave',
+          rowGet(r, ['leave description', 'description']) || null,
+          s, e,
+          pctVal(rowGet(r, ['allocation %', 'percent', '%'])),
+          rowGet(r, ['approver approval', 'status']) || 'Approved',
+          rowGet(r, ['approver']) || null,
+          rowGet(r, ['comments', 'note']) || null);
+        counts.leave++;
+      }
+    }
+    if (extras.unavailability) {
+      db.exec('DELETE FROM unavailability');
+      const ins = db.prepare(`INSERT INTO unavailability(engineer_id, type, start_date, end_date, percent, note) VALUES(?,?,?,?,?,?)`);
+      for (const r of extras.unavailability) {
+        const eid = ensureEng((rowGet(r, ['employee name', 'engineer', 'name']) || '').toString().trim());
+        const s = toISO(rowGet(r, ['start date', 'start']));
+        const e = toISO(rowGet(r, ['end date', 'finish', 'end']));
+        if (!eid || !s || !e) continue;
+        ins.run(eid, rowGet(r, ['type']) || 'Sick', s, e, pctVal(rowGet(r, ['amount %', 'percent', '%'])), rowGet(r, ['note', 'comments']) || null);
+        counts.unavailability++;
+      }
+    }
+    if (extras.requirements) {
+      db.exec('DELETE FROM requirements');
+      const ins = db.prepare(`INSERT INTO requirements(project_id, role, required_fte, start_date, end_date, note) VALUES(?,?,?,?,?,?)`);
+      for (const r of extras.requirements) {
+        const job = rowGet(r, ['job number', 'job']);
+        const pname = rowGet(r, ['project', 'project name']);
+        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const s = toISO(rowGet(r, ['start date', 'start']));
+        const e = toISO(rowGet(r, ['end date', 'finish', 'end']));
+        if (!pid || !s || !e) continue;
+        let role = rowGet(r, ['role']);
+        if (role && String(role).trim().toLowerCase() === '(any)') role = null;
+        ins.run(pid, role || null, Number(rowGet(r, ['required fte', 'fte'])) || 1, s, e, rowGet(r, ['note', 'comments']) || null);
+        counts.requirements++;
+      }
+    }
+
+    if (extras.delays) {
+      db.exec('DELETE FROM delays');
+      const ins = db.prepare(`INSERT INTO delays(project_id, from_date, days, mode) VALUES(?,?,?,?)`);
+      for (const d of extras.delays) {
+        const job = rowGet(d, ['job number', 'job']);
+        const pname = rowGet(d, ['project', 'project name']);
+        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const from = toISO(rowGet(d, ['from date', 'from', 'date']));
+        const days = Math.trunc(Number(rowGet(d, ['days'])) || 0);
+        if (!pid || !from || !days) continue;
+        const mode = (rowGet(d, ['mode']) || 'extend').toString().trim().toLowerCase() === 'split' ? 'split' : 'extend';
+        ins.run(pid, from, days, mode);
+        counts.delays++;
+      }
+    }
+
+    // ---- full-detail sheets (Resources / Projects / Roles) — restore complete attributes ----
+    if (details && extras.resources) {
+      const upd = db.prepare(`UPDATE engineers SET email=?, role_title=?, department=?, capacity=?, is_external=?, active=?, work_days=?, color=? WHERE id=?`);
+      const yes = (v) => /^(y|yes|true|1)$/i.test(String(v ?? '').trim());
+      for (const r of extras.resources) {
+        const name = (rowGet(r, ['name', 'employee name', 'engineer']) || '').toString().trim();
+        const eid = ensureEng(name);
+        if (!eid) continue;
+        const wdRaw = (rowGet(r, ['working days', 'work days', 'workdays']) || '').toString().trim();
+        const wd = /^[1-7](\s*,\s*[1-7])*$/.test(wdRaw) ? wdRaw.replace(/\s+/g, '') : '1,2,3,4,5';
+        const capRaw = rowGet(r, ['capacity', 'fte']);
+        upd.run(
+          rowGet(r, ['email']) || null,
+          rowGet(r, ['role / discipline', 'role', 'discipline', 'role / title', 'role title']) || null,
+          (rowGet(r, ['department']) || 'Engineering').toString().trim() || 'Engineering',
+          capRaw != null && Number.isFinite(Number(capRaw)) ? Number(capRaw) : 1.0,
+          yes(rowGet(r, ['external', 'is external'])) ? 1 : 0,
+          rowGet(r, ['active']) == null ? 1 : (yes(rowGet(r, ['active'])) ? 1 : 0),
+          wd,
+          rowGet(r, ['colour', 'color']) || null,
+          eid,
+        );
+        counts.resourcesDetailed++;
+      }
+    }
+    if (details && extras.projects) {
+      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=? WHERE id=?`);
+      for (const r of extras.projects) {
+        const job = rowGet(r, ['job number', 'job']);
+        const pname = rowGet(r, ['project name', 'project', 'name']);
+        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        if (!pid) continue;
+        const so = rowGet(r, ['sort order', 'order']);
+        upd.run(
+          rowGet(r, ['pm']) || null,
+          rowGet(r, ['site / client', 'site', 'client']) || null,
+          rowGet(r, ['category']) || null,
+          rowGet(r, ['status']) || null,
+          toISO(rowGet(r, ['hard deadline', 'deadline'])) || null,
+          rowGet(r, ['colour', 'color']) || null,
+          so != null && Number.isFinite(Number(so)) ? Number(so) : 0,
+          pid,
+        );
+        counts.projectsDetailed++;
+      }
+    }
+    if (details && extras.roles) {
+      db.exec('DELETE FROM roles');
+      const ins = db.prepare('INSERT OR IGNORE INTO roles(name, sort_order) VALUES(?, ?)');
+      extras.roles.forEach((r, i) => {
+        const name = (rowGet(r, ['role', 'name']) || '').toString().trim();
+        if (!name) return;
+        const ord = rowGet(r, ['order', 'sort order']);
+        ins.run(name, ord != null && Number.isFinite(Number(ord)) ? Number(ord) : i);
+        counts.roles++;
+      });
+    }
+    return counts;
+  });
+
+  const counts = tx();
+  return {
+    engineers: engCount(),
+    projects: data.projects.length,
+    allocations: data.allocations.length,
+    ...counts,
+    unscheduled: data.allocations.length - counts.scheduled,
+  };
+}
+
+function engCount() {
+  return db.prepare('SELECT COUNT(*) c FROM engineers').get().c;
+}
+
+// CLI: node src/lib/import-xlsx.js [path]
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const file = process.argv[2] || path.resolve(__dirname, '../../seed-data/resourcing.xlsx');
+  const result = importResourcing(file);
+  console.log('Import complete:', JSON.stringify(result, null, 2));
+}

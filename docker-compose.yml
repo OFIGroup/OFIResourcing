@@ -1,0 +1,15 @@
+services:
+  app:
+    build: .
+    ports:
+      - "4000:4000"
+    environment:
+      # CHANGE THESE before exposing to your network
+      JWT_SECRET: "change-me-to-a-long-random-string"
+      ADMIN_EMAIL: "admin@ofigroup.com.au"
+      ADMIN_PASSWORD: "admin"
+    volumes:
+      # The database lives in a visible ./data folder next to the app.
+      # Re-copying/rebuilding the app does NOT touch it, and `docker compose down -v`
+      # can't remove it (bind mounts aren't volumes). Back it up by copying this folder.
+      - ./data:/data

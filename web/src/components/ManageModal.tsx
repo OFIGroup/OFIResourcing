@@ -1,0 +1,341 @@
+import { useEffect, useState } from 'react';
+import { api, compareProjects, Engineer, Project, Role, User } from '../lib/api';
+import { parseWorkDays } from '../lib/dates';
+import { ProjectModal } from './ProjectModal';
+
+const DOW = [{ d: 1, l: 'M' }, { d: 2, l: 'T' }, { d: 3, l: 'W' }, { d: 4, l: 'T' }, { d: 5, l: 'F' }, { d: 6, l: 'S' }, { d: 7, l: 'S' }];
+
+interface Props {
+  engineers: Engineer[];
+  projects: Project[];
+  roles: Role[];
+  isAdmin: boolean;
+  currentEmail: string;
+  onClose: () => void;
+  onAddEngineer: (e: Partial<Engineer>) => Promise<void>;
+  onDeleteEngineer: (id: number) => Promise<void>;
+  onUpdateEngineer: (id: number, patch: Partial<Engineer>) => Promise<void>;
+  onAddProject: (p: Partial<Project>) => Promise<void>;
+  onDeleteProject: (id: number) => Promise<void>;
+  onUpdateProject: (id: number, patch: Partial<Project>) => Promise<void>;
+  onReload: () => void;
+  flash: (m: string, err?: boolean) => void;
+}
+
+export function ManageModal(p: Props) {
+  const [tab, setTab] = useState<'engineers' | 'projects' | 'roles' | 'users'>('engineers');
+  const [newRole, setNewRole] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  // users (admin only)
+  const [users, setUsers] = useState<User[]>([]);
+  const [uName, setUName] = useState('');
+  const [uEmail, setUEmail] = useState('');
+  const [uPass, setUPass] = useState('');
+  const [uRole, setURole] = useState('viewer');
+  const loadUsers = () => { if (p.isAdmin) api.users().then(setUsers).catch(() => {}); };
+  useEffect(loadUsers, [p.isAdmin]);
+
+  const [editProject, setEditProject] = useState<Project | null>(null);
+  const [mergeSource, setMergeSource] = useState<Project | null>(null);
+  const [mergeTarget, setMergeTarget] = useState<number | ''>('');
+  const [importDetails, setImportDetails] = useState(true);
+
+  // new engineer form
+  const [eName, setEName] = useState('');
+  const [eEmail, setEEmail] = useState('');
+  const [eRole, setERole] = useState('');
+  const [eDept, setEDept] = useState('Engineering');
+  const [eExt, setEExt] = useState(false);
+  const departments = [...new Set(p.engineers.map((e) => e.department || 'Engineering').concat('Engineering'))].sort();
+
+  // new project form
+  const [pJob, setPJob] = useState('');
+  const [pName, setPName] = useState('');
+  const [pPm, setPPm] = useState('');
+  const [pCat, setPCat] = useState('Current Projects');
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    try { await fn(); } finally { setBusy(false); }
+  }
+
+  return (
+    <div className="modal-bg" onMouseDown={p.onClose}>
+      <div className="modal" style={{ width: 860 }} onMouseDown={(e) => e.stopPropagation()}>
+        <h2>Manage</h2>
+        <div className="body">
+          <div className="btn-group" style={{ alignSelf: 'flex-start' }}>
+            <button className={tab === 'engineers' ? 'active' : ''} onClick={() => setTab('engineers')}>Resources ({p.engineers.length})</button>
+            <button className={tab === 'projects' ? 'active' : ''} onClick={() => setTab('projects')}>Projects ({p.projects.length})</button>
+            <button className={tab === 'roles' ? 'active' : ''} onClick={() => setTab('roles')}>Roles ({p.roles.length})</button>
+            {p.isAdmin && <button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Users ({users.length})</button>}
+          </div>
+
+          {tab === 'engineers' && (
+            <>
+              <div className="hint">Toggle each person's working days. Non-working days don't count toward their capacity.</div>
+              <div className="manage-list">
+                {p.engineers.map((e) => {
+                  const wd = parseWorkDays(e.work_days);
+                  return (
+                    <div className="manage-row" key={e.id}>
+                      <span className="grow">
+                        <span className="nm-line">{e.name}{e.is_external ? <span className="ext">EXT</span> : null}</span>
+                        <span className="role-line">
+                          <select className="role-edit" value={e.role_title || ''} disabled={busy}
+                            onChange={(ev) => run(() => p.onUpdateEngineer(e.id, { role_title: ev.target.value || null }))}>
+                            <option value="">— role / discipline —</option>
+                            {e.role_title && !p.roles.some((r) => r.name === e.role_title) && <option value={e.role_title}>{e.role_title} (unlisted)</option>}
+                            {p.roles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+                          </select>
+                          <input className="dept-edit" list="dept-list" defaultValue={e.department || 'Engineering'} title="Department" disabled={busy}
+                            onKeyDown={(ev) => { if (ev.key === 'Enter') (ev.target as HTMLInputElement).blur(); }}
+                            onBlur={(ev) => { const v = ev.target.value.trim() || 'Engineering'; if (v !== (e.department || 'Engineering')) run(() => p.onUpdateEngineer(e.id, { department: v })); }} />
+                          <input className="email-edit" type="email" defaultValue={e.email || ''} placeholder="email (Smartsheet contact)" title="Email — used as the Smartsheet contact when exporting" disabled={busy}
+                            onKeyDown={(ev) => { if (ev.key === 'Enter') (ev.target as HTMLInputElement).blur(); }}
+                            onBlur={(ev) => { const v = ev.target.value.trim(); if (v !== (e.email || '')) run(() => p.onUpdateEngineer(e.id, { email: v || null })); }} />
+                        </span>
+                      </span>
+                      <span className="wd-toggle">
+                        {DOW.map(({ d, l }) => (
+                          <button key={d} className={`wd ${wd.has(d) ? 'on' : ''}`} disabled={busy}
+                            title={`Toggle ${['', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d]}`}
+                            onClick={() => {
+                              const next = new Set(wd); next.has(d) ? next.delete(d) : next.add(d);
+                              run(() => p.onUpdateEngineer(e.id, { work_days: [...next].sort((x, y) => x - y).join(',') }));
+                            }}>{l}</button>
+                        ))}
+                      </span>
+                      <button className="btn ghost del" disabled={busy}
+                        onClick={() => { if (confirm(`Remove ${e.name}? This also deletes their allocations.`)) run(() => p.onDeleteEngineer(e.id)); }}>
+                        Remove
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="manage-add">
+                <div className="row2">
+                  <input type="text" placeholder="Name *" value={eName} onChange={(ev) => setEName(ev.target.value)} />
+                  <input type="email" placeholder="Email" value={eEmail} onChange={(ev) => setEEmail(ev.target.value)} />
+                </div>
+                <div className="row2">
+                  <select value={eRole} onChange={(ev) => setERole(ev.target.value)}>
+                    <option value="">Role / discipline…</option>
+                    {p.roles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+                  </select>
+                  <input list="dept-list" placeholder="Department" value={eDept} onChange={(ev) => setEDept(ev.target.value)} />
+                </div>
+                <label className="check"><input type="checkbox" checked={eExt} onChange={(ev) => setEExt(ev.target.checked)} /> External resource</label>
+                <button className="btn primary" disabled={busy || !eName.trim()}
+                  onClick={() => run(async () => {
+                    await p.onAddEngineer({ name: eName.trim(), email: eEmail.trim() || undefined, role_title: eRole.trim() || undefined, department: eDept.trim() || 'Engineering', is_external: eExt ? 1 : 0 });
+                    setEName(''); setEEmail(''); setERole(''); setEDept('Engineering'); setEExt(false);
+                  })}>
+                  Add resource
+                </button>
+                <datalist id="dept-list">{departments.map((d) => <option key={d} value={d} />)}</datalist>
+              </div>
+            </>
+          )}
+
+          {tab === 'projects' && (
+            <>
+              <div className="hint">Click Edit to change a project's number (e.g. TBA → real number), name, client or status.</div>
+              <div className="manage-list">
+                {p.projects.slice().sort(compareProjects).map((pr) => (
+                  <div className="manage-row" key={pr.id}>
+                    <span className="grow">{pr.job_number ? <b>{pr.job_number}</b> : <span className="muted">(no #)</span>} {pr.name}
+                      {pr.category ? <span className="muted"> · {pr.category}</span> : null}</span>
+                    <button className="btn ghost" onClick={() => setEditProject(pr)}>Edit</button>
+                    <button className="btn ghost" onClick={() => { setMergeSource(pr); setMergeTarget(''); }}>Merge…</button>
+                    <button className="btn ghost del" disabled={busy}
+                      onClick={() => { if (confirm(`Remove "${pr.name}"? This also deletes its allocations.`)) run(() => p.onDeleteProject(pr.id)); }}>
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="manage-add">
+                <div className="row2">
+                  <input type="text" placeholder="Job number" value={pJob} onChange={(ev) => setPJob(ev.target.value)} />
+                  <input type="text" placeholder="PM" value={pPm} onChange={(ev) => setPPm(ev.target.value)} />
+                </div>
+                <input type="text" placeholder="Project name *" value={pName} onChange={(ev) => setPName(ev.target.value)} />
+                <input type="text" placeholder="Category (e.g. Current Projects)" value={pCat} onChange={(ev) => setPCat(ev.target.value)} />
+                <button className="btn primary" disabled={busy || !pName.trim()}
+                  onClick={() => run(async () => {
+                    await p.onAddProject({ job_number: pJob.trim() || undefined, name: pName.trim(), pm: pPm.trim() || undefined, category: pCat.trim() || undefined });
+                    setPJob(''); setPName(''); setPPm('');
+                  })}>
+                  Add project
+                </button>
+              </div>
+            </>
+          )}
+
+          {tab === 'roles' && (
+            <>
+              <div className="hint">The shared list of role types. Allocations and project requirements pick from this list so they match (e.g. a person tagged the same role the project asks for). Use ▲▼ to set their precedence — that's the order they appear in every role dropdown. Rename to a name that already exists, or use “Merge”, to combine duplicates like “Electrical Engineer” into “Engineer” — that re-tags every allocation &amp; requirement using it.</div>
+              <div className="manage-list">
+                {p.roles.length === 0 && <div className="muted" style={{ padding: '8px 2px' }}>No roles yet — add some below.</div>}
+                {p.roles.map((role, i) => (
+                  <div className="manage-row" key={role.id}>
+                    <span className="ord-btns">
+                      <button className="ord" disabled={busy || i === 0} title="Move up"
+                        onClick={() => run(async () => { const ids = p.roles.map((r) => r.id); [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; await api.reorderRoles(ids); p.onReload(); })}>▲</button>
+                      <button className="ord" disabled={busy || i === p.roles.length - 1} title="Move down"
+                        onClick={() => run(async () => { const ids = p.roles.map((r) => r.id); [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; await api.reorderRoles(ids); p.onReload(); })}>▼</button>
+                    </span>
+                    <input className="grow" type="text" defaultValue={role.name} disabled={busy}
+                      onBlur={(ev) => { const v = ev.target.value.trim(); if (v && v !== role.name) run(async () => { const r = await api.updateRole(role.id, v); p.onReload(); p.flash(r.merged ? `Merged into "${v}" (re-tagged ${r.allocations} allocation(s), ${r.requirements} requirement(s))` : `Renamed — updated ${r.allocations} allocation(s), ${r.requirements} requirement(s)`); }); }} />
+                    <select disabled={busy} value="" title="Merge this role into another"
+                      onChange={(ev) => { const into = Number(ev.target.value); if (into) run(async () => { const r = await api.mergeRole(role.id, into); p.onReload(); p.flash(`Merged — re-tagged ${r.allocations} allocation(s), ${r.requirements} requirement(s)`); }); }}>
+                      <option value="">Merge into…</option>
+                      {p.roles.filter((x) => x.id !== role.id).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                    </select>
+                    <button className="btn ghost del" disabled={busy} title="Remove from the list"
+                      onClick={() => { if (confirm(`Remove role "${role.name}" from the list? (allocations keep their current label)`)) run(async () => { await api.deleteRole(role.id); p.onReload(); p.flash('Role removed'); }); }}>×</button>
+                  </div>
+                ))}
+              </div>
+              <div className="manage-add">
+                <input type="text" placeholder="New role type (e.g. Engineer)" value={newRole} onChange={(ev) => setNewRole(ev.target.value)} />
+                <button className="btn primary" disabled={busy || !newRole.trim()}
+                  onClick={() => run(async () => { try { await api.createRole(newRole.trim()); setNewRole(''); p.onReload(); p.flash('Role added'); } catch (e) { p.flash((e as Error).message, true); } })}>
+                  Add role
+                </button>
+              </div>
+            </>
+          )}
+
+          {tab === 'users' && p.isAdmin && (
+            <>
+              <div className="hint">Add logins and set roles. Admin/PM can edit; viewers are read-only. Use “Reset password” to change someone’s password (including admin).</div>
+              <div className="manage-list">
+                {users.map((u) => (
+                  <div className="manage-row" key={u.id}>
+                    <span className="grow">{u.name}{u.email === p.currentEmail ? <span className="muted"> (you)</span> : null}<br />
+                      <span className="muted">{u.email}</span></span>
+                    <select value={u.role} disabled={busy}
+                      onChange={(ev) => run(async () => { await api.updateUser(u.id, { role: ev.target.value }); loadUsers(); p.flash('Role updated'); })}>
+                      <option value="admin">admin</option>
+                      <option value="pm">pm</option>
+                      <option value="viewer">viewer</option>
+                    </select>
+                    <button className="btn ghost" disabled={busy}
+                      onClick={() => {
+                        const np = prompt(`New password for ${u.name}:`);
+                        if (np) run(async () => { await api.updateUser(u.id, { password: np }); p.flash('Password changed'); });
+                      }}>Reset password</button>
+                    <button className="btn ghost del" disabled={busy || u.email === p.currentEmail}
+                      title={u.email === p.currentEmail ? "You can't remove your own account" : 'Remove user'}
+                      onClick={() => { if (confirm(`Remove login for ${u.name}?`)) run(async () => { try { await api.deleteUser(u.id); loadUsers(); p.flash('User removed'); } catch (e) { p.flash((e as Error).message, true); } }); }}>×</button>
+                  </div>
+                ))}
+              </div>
+              <div className="manage-add">
+                <div className="row2">
+                  <input type="text" placeholder="Name *" value={uName} onChange={(e) => setUName(e.target.value)} />
+                  <input type="email" placeholder="Email *" value={uEmail} onChange={(e) => setUEmail(e.target.value)} />
+                </div>
+                <div className="row2">
+                  <input type="text" placeholder="Password *" value={uPass} onChange={(e) => setUPass(e.target.value)} />
+                  <select value={uRole} onChange={(e) => setURole(e.target.value)}>
+                    <option value="viewer">viewer (read-only)</option>
+                    <option value="pm">pm (can edit)</option>
+                    <option value="admin">admin</option>
+                  </select>
+                </div>
+                <button className="btn primary" disabled={busy || !uName.trim() || !uEmail.trim() || !uPass.trim()}
+                  onClick={() => run(async () => {
+                    try {
+                      await api.createUser({ name: uName.trim(), email: uEmail.trim(), password: uPass, role: uRole });
+                      setUName(''); setUEmail(''); setUPass(''); setURole('viewer'); loadUsers(); p.flash('User added');
+                    } catch (e) { p.flash((e as Error).message, true); }
+                  })}>
+                  Add user
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+        <div className="foot">
+          <button className="btn left" onClick={async () => {
+            try {
+              const blob = await api.exportWorkbook();
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url; a.download = `OFI Resourcing ${new Date().toISOString().slice(0, 10)}.xlsx`;
+              a.click(); URL.revokeObjectURL(url);
+            } catch (e) { p.flash((e as Error).message, true); }
+          }}>⤓ Export Excel</button>
+          {p.isAdmin && (
+            <label className="check" style={{ marginRight: 4 }} title="Also restore each resource's department/working-days/role, project colours, and the roles list from the file">
+              <input type="checkbox" checked={importDetails} onChange={(e) => setImportDetails(e.target.checked)} /> incl. resource/project/role detail
+            </label>
+          )}
+          {p.isAdmin && (
+            <label className="btn" style={{ cursor: 'pointer' }}>
+              ⤒ Import Excel
+              <input type="file" accept=".xlsx" style={{ display: 'none' }}
+                onChange={async (ev) => {
+                  const f = ev.target.files?.[0]; ev.target.value = '';
+                  if (!f) return;
+                  if (!confirm('Import will REPLACE resources, projects and allocations (and any Leave / Unavailability / Requirements sheets in the file). Continue?')) return;
+                  setBusy(true);
+                  try { const r = await api.importWorkbook(f, importDetails); p.flash(`Imported ${r.allocations} allocations, ${r.requirements ?? 0} requirements, ${r.roles ?? 0} roles`); loadUsers(); p.onReload(); p.onClose(); }
+                  catch (e) { p.flash((e as Error).message, true); }
+                  finally { setBusy(false); }
+                }} />
+            </label>
+          )}
+          <button className="btn" onClick={p.onClose}>Done</button>
+        </div>
+      </div>
+
+      {editProject && (
+        <ProjectModal
+          value={editProject}
+          onClose={() => setEditProject(null)}
+          onSave={(id, patch) => p.onUpdateProject(id, patch)}
+        />
+      )}
+
+      {mergeSource && (
+        <div className="modal-bg" onMouseDown={() => setMergeSource(null)}>
+          <div className="modal" style={{ width: 460 }} onMouseDown={(e) => e.stopPropagation()}>
+            <h2>Merge project</h2>
+            <div className="body">
+              <div className="hint">All allocations and required-resource rows from the duplicate move to the project you keep, then the duplicate is deleted. Both projects' bars end up on one.</div>
+              <div className="field">
+                <label>Combine this duplicate</label>
+                <div style={{ fontWeight: 600 }}>{mergeSource.job_number ? mergeSource.job_number + ' · ' : ''}{mergeSource.name}</div>
+              </div>
+              <div className="field">
+                <label>…into (the project to keep)</label>
+                <select value={mergeTarget} onChange={(e) => setMergeTarget(Number(e.target.value))}>
+                  <option value="" disabled>Select project to keep…</option>
+                  {p.projects.filter((x) => x.id !== mergeSource.id).slice().sort(compareProjects).map((x) => (
+                    <option key={x.id} value={x.id}>{x.job_number ? x.job_number + ' · ' : ''}{x.name}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="foot">
+              <button className="btn" onClick={() => setMergeSource(null)}>Cancel</button>
+              <button className="btn primary" disabled={busy || !mergeTarget} onClick={() => run(async () => {
+                try {
+                  const r = await api.mergeProject(mergeSource.id, Number(mergeTarget));
+                  setMergeSource(null); p.onReload();
+                  p.flash(`Merged — moved ${r.allocations} allocation(s) and ${r.requirements} requirement(s)`);
+                } catch (e) { p.flash((e as Error).message, true); }
+              })}>Merge</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

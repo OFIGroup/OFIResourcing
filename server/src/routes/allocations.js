@@ -1,0 +1,105 @@
+import { Router } from 'express';
+import { db } from '../lib/db.js';
+import { requireEditor } from '../lib/auth.js';
+
+export const allocationsRouter = Router();
+
+const SELECT = `
+  SELECT a.*, e.name AS engineer_name, p.name AS project_name, p.job_number, p.color AS project_color, p.category
+  FROM allocations a
+  LEFT JOIN engineers e ON e.id = a.engineer_id
+  LEFT JOIN projects  p ON p.id = a.project_id
+`;
+
+allocationsRouter.get('/', (req, res) => {
+  const { from, to } = req.query;
+  let sql = SELECT;
+  const params = [];
+  if (from && to) {
+    // include unscheduled (null dates) plus anything overlapping the window
+    sql += ` WHERE (a.start_date IS NULL OR (a.start_date <= ? AND a.end_date >= ?))`;
+    params.push(to, from);
+  }
+  sql += ' ORDER BY a.engineer_id, a.start_date';
+  res.json(db.prepare(sql).all(...params));
+});
+
+allocationsRouter.post('/', requireEditor, (req, res) => {
+  const b = req.body || {};
+  if (!b.engineer_id || !b.project_id) return res.status(400).json({ error: 'engineer_id and project_id required' });
+  const info = db
+    .prepare(`INSERT INTO allocations(engineer_id, project_id, task_name, role, percent, start_date, end_date, percent_complete, status, comments, updated_by)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(b.engineer_id, b.project_id, b.task_name || null, b.role ?? b.task_name ?? null, b.percent ?? 100,
+         b.start_date || null, b.end_date || null, b.percent_complete ?? 0,
+         b.status || null, b.comments || null, req.user.email);
+  res.json(db.prepare(SELECT + ' WHERE a.id = ?').get(info.lastInsertRowid));
+});
+
+allocationsRouter.patch('/:id', requireEditor, (req, res) => {
+  const fields = ['engineer_id', 'project_id', 'task_name', 'role', 'percent', 'start_date', 'end_date', 'percent_complete', 'status', 'comments'];
+  const sets = [];
+  const vals = [];
+  for (const f of fields) {
+    if (f in (req.body || {})) { sets.push(`${f} = ?`); vals.push(req.body[f]); }
+  }
+  if (!sets.length) return res.status(400).json({ error: 'nothing to update' });
+  sets.push("updated_at = datetime('now')", 'updated_by = ?');
+  vals.push(req.user.email, req.params.id);
+  db.prepare(`UPDATE allocations SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  res.json(db.prepare(SELECT + ' WHERE a.id = ?').get(req.params.id));
+});
+
+// Set a resource's allocation to a project for ONE week (Mon–Sun) to `percent`. Clears the resource's
+// existing coverage of that week (splitting/trimming straddling ranges), then inserts a single Mon–Sun
+// allocation at the new percent (or nothing if 0). Runs inside the caller's transaction.
+function setWeekOnce(eng, proj, wkStart, pct, role, email) {
+  const [y, m, d] = wkStart.split('-').map(Number);
+  const wkEnd = new Date(Date.UTC(y, m - 1, d) + 6 * 86400000).toISOString().slice(0, 10); // Sunday
+  const overlapping = db.prepare(
+    `SELECT * FROM allocations WHERE engineer_id=? AND project_id=? AND start_date IS NOT NULL AND end_date IS NOT NULL AND start_date<=? AND end_date>=?`
+  ).all(eng, proj, wkEnd, wkStart);
+  const insAfter = db.prepare(`INSERT INTO allocations(engineer_id,project_id,task_name,role,percent,start_date,end_date,percent_complete,status,comments,predecessors)
+                               VALUES(?,?,?,?,?, date(?, '+1 day'), ?, ?,?,?,?)`);
+  for (const a of overlapping) {
+    const before = a.start_date < wkStart, after = a.end_date > wkEnd;
+    if (before && after) {
+      db.prepare(`UPDATE allocations SET end_date=date(?, '-1 day') WHERE id=?`).run(wkStart, a.id);
+      insAfter.run(a.engineer_id, a.project_id, a.task_name, a.role, a.percent, wkEnd, a.end_date, a.percent_complete, a.status, a.comments, a.predecessors);
+    } else if (before) {
+      db.prepare(`UPDATE allocations SET end_date=date(?, '-1 day') WHERE id=?`).run(wkStart, a.id);
+    } else if (after) {
+      db.prepare(`UPDATE allocations SET start_date=date(?, '+1 day') WHERE id=?`).run(wkEnd, a.id);
+    } else {
+      db.prepare('DELETE FROM allocations WHERE id=?').run(a.id);
+    }
+  }
+  if (pct > 0) {
+    db.prepare(`INSERT INTO allocations(engineer_id,project_id,role,percent,start_date,end_date,updated_by) VALUES(?,?,?,?,?,?,?)`)
+      .run(eng, proj, role || null, pct, wkStart, wkEnd, email);
+  }
+}
+const clampPct = (v) => Math.max(0, Math.min(500, Math.round(Number(v) || 0)));
+const isMonday = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+
+allocationsRouter.post('/set-week', requireEditor, (req, res) => {
+  const b = req.body || {};
+  const eng = Number(b.engineer_id), proj = Number(b.project_id);
+  if (!eng || !proj || !isMonday(b.week_start)) return res.status(400).json({ error: 'engineer_id, project_id and week_start (YYYY-MM-DD) required' });
+  db.transaction(() => setWeekOnce(eng, proj, b.week_start, clampPct(b.percent), b.role || null, req.user.email))();
+  res.json({ ok: true });
+});
+
+// Bulk version for pasting a block of cells from Excel — one transaction.
+allocationsRouter.post('/set-weeks', requireEditor, (req, res) => {
+  const cells = Array.isArray(req.body?.cells) ? req.body.cells : null;
+  if (!cells) return res.status(400).json({ error: 'cells array required' });
+  const valid = cells.filter((c) => Number(c.engineer_id) && Number(c.project_id) && isMonday(c.week_start));
+  db.transaction(() => { for (const c of valid) setWeekOnce(Number(c.engineer_id), Number(c.project_id), c.week_start, clampPct(c.percent), c.role || null, req.user.email); })();
+  res.json({ count: valid.length });
+});
+
+allocationsRouter.delete('/:id', requireEditor, (req, res) => {
+  db.prepare('DELETE FROM allocations WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});

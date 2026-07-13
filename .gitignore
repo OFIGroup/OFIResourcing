@@ -1,0 +1,22 @@
+# dependencies & build output
+node_modules/
+dist/
+server/public/
+
+# local SQLite data — never commit (this is live data)
+data/
+data-test/
+data-lvtest/
+server/data/
+
+# scratch / temp / recovery
+_*
+*.log
+*.zip
+OFI-Resourcing-DATA-*.xlsx
+
+# env & OS
+.env
+.env.*
+.DS_Store
+Thumbs.db

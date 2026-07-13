@@ -1,0 +1,147 @@
+export interface User { id: number; email: string; name: string; role: 'admin' | 'pm' | 'viewer'; created_at?: string; }
+export interface Engineer {
+  id: number; name: string; email: string | null; role_title: string | null;
+  capacity: number; is_external: number; active: number; color: string | null; sort_order: number;
+  work_days: string; // ISO weekdays worked, e.g. "1,2,3,4,5" (Mon=1..Sun=7)
+  department: string;
+}
+export interface Project {
+  id: number; job_number: string | null; name: string; pm: string | null; site: string | null;
+  category: string | null; status: string | null; hard_deadline: string | null; color: string | null; sort_order: number;
+}
+export interface Allocation {
+  id: number; engineer_id: number; project_id: number; task_name: string | null; role: string | null;
+  percent: number; start_date: string | null; end_date: string | null;
+  percent_complete: number; status: string | null; comments: string | null;
+  engineer_name?: string; project_name?: string; job_number?: string | null; project_color?: string | null; category?: string | null;
+}
+export interface Role { id: number; name: string; sort_order: number; }
+export interface Delay { id: number; project_id: number; from_date: string; days: number; mode: string; created_at?: string; }
+export interface Requirement {
+  id: number; project_id: number; role: string | null; required_fte: number;
+  start_date: string; end_date: string; note: string | null;
+}
+export interface Unavailability {
+  id: number; engineer_id: number; type: string; start_date: string; end_date: string;
+  percent: number; note: string | null; engineer_name?: string;
+}
+export interface Leave {
+  id: number; engineer_id: number; type: string | null; description: string | null;
+  start_date: string; end_date: string; percent: number; approval_status: string | null;
+  approver: string | null; comments: string | null; engineer_name?: string;
+}
+export interface UtilDay { alloc: number; leave: number; capacity: number; }
+export interface Utilisation {
+  start: string; end: string; days: string[];
+  byEngineer: Record<string, { engineerId: number; days: Record<string, UtilDay>; peak: number; totalAllocDays: number }>;
+}
+
+// Sort projects by job number: numeric numbers ascending first, then text/TBA, then unnumbered.
+export function compareProjects(a: Project, b: Project): number {
+  const num = (j: string | null) => { if (!j) return null; const n = Number(j); return Number.isFinite(n) ? n : null; };
+  const na = num(a.job_number), nb = num(b.job_number);
+  if (na !== null && nb !== null) return na - nb || a.name.localeCompare(b.name);
+  if (na !== null) return -1;
+  if (nb !== null) return 1;
+  const ja = a.job_number || '~', jb = b.job_number || '~';
+  return ja.localeCompare(jb) || a.name.localeCompare(b.name);
+}
+
+let token: string | null = localStorage.getItem('ofi_token');
+export function setToken(t: string | null) {
+  token = t;
+  if (t) localStorage.setItem('ofi_token', t);
+  else localStorage.removeItem('ofi_token');
+}
+export function getToken() { return token; }
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    let msg = `${res.status}`;
+    try { msg = (await res.json()).error || msg; } catch { /* ignore */ }
+    throw new Error(msg);
+  }
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+
+export const api = {
+  login: (email: string, password: string) => req<{ token: string; user: User }>('POST', '/auth/login', { email, password }),
+  me: () => req<{ user: User }>('GET', '/auth/me'),
+
+  users: () => req<User[]>('GET', '/auth/users'),
+  createUser: (u: { email: string; name: string; password: string; role: string }) => req<{ id: number }>('POST', '/auth/users', u),
+  updateUser: (id: number, u: { name?: string; role?: string; password?: string }) => req<{ ok: boolean }>('PATCH', `/auth/users/${id}`, u),
+  deleteUser: (id: number) => req<{ ok: boolean }>('DELETE', `/auth/users/${id}`),
+
+  engineers: () => req<Engineer[]>('GET', '/engineers'),
+  createEngineer: (e: Partial<Engineer>) => req<Engineer>('POST', '/engineers', e),
+  updateEngineer: (id: number, e: Partial<Engineer>) => req<Engineer>('PATCH', `/engineers/${id}`, e),
+  deleteEngineer: (id: number) => req<void>('DELETE', `/engineers/${id}`),
+
+  projects: () => req<Project[]>('GET', '/projects'),
+  createProject: (p: Partial<Project>) => req<Project>('POST', '/projects', p),
+  updateProject: (id: number, p: Partial<Project>) => req<Project>('PATCH', `/projects/${id}`, p),
+  deleteProject: (id: number) => req<void>('DELETE', `/projects/${id}`),
+  mergeProject: (sourceId: number, intoId: number) => req<{ allocations: number; requirements: number }>('POST', `/projects/${sourceId}/merge`, { into: intoId }),
+  shiftProject: (id: number, days: number) => req<{ allocations: number; requirements: number }>('POST', `/projects/${id}/shift`, { days }),
+  delayProject: (id: number, from: string, days: number, mode: 'extend' | 'split') => req<{ shifted: number; extended: number; split: number; id: number }>('POST', `/projects/${id}/delay`, { from, days, mode }),
+  listDelays: (id: number) => req<Delay[]>('GET', `/projects/${id}/delays`),
+  resizeDelay: (id: number, did: number, days: number) => req<{ ok: boolean; days: number }>('PATCH', `/projects/${id}/delays/${did}`, { days }),
+  removeDelay: (id: number, did: number) => req<{ ok: boolean }>('DELETE', `/projects/${id}/delays/${did}`),
+
+  allocations: (from: string, to: string) => req<Allocation[]>('GET', `/allocations?from=${from}&to=${to}`),
+  createAllocation: (a: Partial<Allocation>) => req<Allocation>('POST', '/allocations', a),
+  setAllocationWeek: (engineer_id: number, project_id: number, week_start: string, percent: number, role: string | null) =>
+    req<{ ok: boolean }>('POST', '/allocations/set-week', { engineer_id, project_id, week_start, percent, role }),
+  setAllocationWeeks: (cells: { engineer_id: number; project_id: number; week_start: string; percent: number; role: string | null }[]) =>
+    req<{ count: number }>('POST', '/allocations/set-weeks', { cells }),
+  updateAllocation: (id: number, a: Partial<Allocation>) => req<Allocation>('PATCH', `/allocations/${id}`, a),
+  deleteAllocation: (id: number) => req<void>('DELETE', `/allocations/${id}`),
+
+  leave: (from: string, to: string) => req<Leave[]>('GET', `/leave?from=${from}&to=${to}`),
+  createLeave: (l: Partial<Leave>) => req<Leave>('POST', '/leave', l),
+  updateLeave: (id: number, l: Partial<Leave>) => req<Leave>('PATCH', `/leave/${id}`, l),
+  deleteLeave: (id: number) => req<void>('DELETE', `/leave/${id}`),
+
+  roles: () => req<Role[]>('GET', '/roles'),
+  createRole: (name: string) => req<Role>('POST', '/roles', { name }),
+  updateRole: (id: number, name: string) => req<{ allocations: number; requirements: number; merged: boolean }>('PATCH', `/roles/${id}`, { name }),
+  mergeRole: (id: number, intoId: number) => req<{ allocations: number; requirements: number }>('POST', `/roles/${id}/merge`, { into: intoId }),
+  reorderRoles: (ids: number[]) => req<Role[]>('POST', '/roles/reorder', { ids }),
+  deleteRole: (id: number) => req<void>('DELETE', `/roles/${id}`),
+
+  requirements: (projectId?: number) => req<Requirement[]>('GET', `/requirements${projectId ? `?project_id=${projectId}` : ''}`),
+  createRequirement: (r: Partial<Requirement>) => req<Requirement>('POST', '/requirements', r),
+  updateRequirement: (id: number, r: Partial<Requirement>) => req<Requirement>('PATCH', `/requirements/${id}`, r),
+  deleteRequirement: (id: number) => req<void>('DELETE', `/requirements/${id}`),
+
+  unavailability: (from: string, to: string) => req<Unavailability[]>('GET', `/unavailability?from=${from}&to=${to}`),
+  createUnavailability: (u: Partial<Unavailability>) => req<Unavailability>('POST', '/unavailability', u),
+  updateUnavailability: (id: number, u: Partial<Unavailability>) => req<Unavailability>('PATCH', `/unavailability/${id}`, u),
+  deleteUnavailability: (id: number) => req<void>('DELETE', `/unavailability/${id}`),
+
+  utilisation: (from: string, to: string, weekends = false) =>
+    req<Utilisation>('GET', `/utilisation?from=${from}&to=${to}${weekends ? '&weekends=1' : ''}`),
+
+  exportWorkbook: async (): Promise<Blob> => {
+    const res = await fetch('/api/export.xlsx', { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) throw new Error('Export failed');
+    return res.blob();
+  },
+  importWorkbook: async (file: File, details = true) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetch(`/api/import?details=${details ? '1' : '0'}`, { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
+    if (!res.ok) { let m = 'Import failed'; try { m = (await res.json()).error || m; } catch { /* ignore */ } throw new Error(m); }
+    return res.json() as Promise<Record<string, number>>;
+  },
+};

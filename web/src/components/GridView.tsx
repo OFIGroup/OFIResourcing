@@ -1,0 +1,211 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Allocation, api, compareProjects, Engineer, Project, Role } from '../lib/api';
+import { addDays, parseISO, startOfWeek, todayISO } from '../lib/dates';
+
+const WIDE_FROM = '2025-01-01';
+const WIDE_TO = '2028-12-31';
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtWk = (iso: string) => { const d = parseISO(iso); return `${String(d.getUTCDate()).padStart(2, '0')}-${MON[d.getUTCMonth()]}-${String(d.getUTCFullYear()).slice(2)}`; };
+const parsePct = (raw: string) => { const s = String(raw).replace('%', '').trim(); if (!s) return 0; const n = Number(s); return Number.isFinite(n) ? Math.max(0, Math.min(500, Math.round(n))) : 0; };
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+interface Props {
+  projects: Project[]; engineers: Engineer[]; roles: Role[]; canEdit: boolean;
+  initialProjectId?: number | null; flash: (m: string, err?: boolean) => void; onChanged?: () => void;
+}
+
+// Spreadsheet-style allocation grid with range selection, fill, copy/paste and delete.
+export function GridView({ projects, engineers, roles, canEdit, initialProjectId, flash, onChanged }: Props) {
+  const [projectId, setProjectId] = useState<number | null>(initialProjectId ?? projects[0]?.id ?? null);
+  const [allocs, setAllocs] = useState<Allocation[]>([]);
+  const [extraRows, setExtraRows] = useState<number[]>([]);
+  const [addPick, setAddPick] = useState<number | ''>('');
+  const [edits, setEdits] = useState<Record<string, number>>({});
+  const [anchor, setAnchor] = useState({ r: 0, c: 0 });
+  const [active, setActive] = useState({ r: 0, c: 0 });
+  const [editing, setEditing] = useState<string | null>(null); // seed value when a cell is in edit mode
+  const gridRef = useRef<HTMLDivElement>(null);
+  const editRef = useRef<HTMLInputElement>(null);
+  const editCell = useRef({ r: 0, c: 0 });
+  const committed = useRef(false);
+  const dragging = useRef(false);
+  const project = projects.find((p) => p.id === projectId) || null;
+
+  const load = () => {
+    if (!projectId) { setAllocs([]); return; }
+    api.allocations(WIDE_FROM, WIDE_TO).then((a) => { setAllocs(a.filter((x) => x.project_id === projectId && x.start_date && x.end_date)); setEdits({}); }).catch(() => {});
+  };
+  useEffect(load, [projectId]);
+  useEffect(() => { setExtraRows([]); setAddPick(''); }, [projectId]);
+
+  const weeks = useMemo(() => {
+    const dates = allocs.flatMap((a) => [a.start_date!, a.end_date!]);
+    let start: string, end: string;
+    if (dates.length) { start = startOfWeek(dates.reduce((a, b) => (a < b ? a : b))); end = dates.reduce((a, b) => (a > b ? a : b)); }
+    else { start = startOfWeek(todayISO()); end = addDays(start, 7 * 15); }
+    const out: string[] = [];
+    for (let w = start; w <= addDays(end, 7); w = addDays(w, 7)) out.push(w);
+    return out;
+  }, [allocs]);
+
+  const rowEngineers = useMemo(() => {
+    const ids = new Set<number>(allocs.map((a) => a.engineer_id));
+    extraRows.forEach((id) => ids.add(id));
+    const order = new Map(roles.map((r, i) => [r.name, i]));
+    return [...ids].map((id) => engineers.find((e) => e.id === id)).filter((e): e is Engineer => !!e)
+      .sort((a, b) => ((order.get(a.role_title || '') ?? 999) - (order.get(b.role_title || '') ?? 999)) || a.name.localeCompare(b.name));
+  }, [allocs, extraRows, engineers, roles]);
+
+  const rows = rowEngineers.length, cols = weeks.length;
+  const key = (engId: number, wk: string) => `${engId}:${wk}`;
+  const cellValue = (engId: number, wk: string) => {
+    const k = key(engId, wk);
+    if (k in edits) return edits[k];
+    const wkEnd = addDays(wk, 6);
+    let v = 0;
+    for (const a of allocs) if (a.engineer_id === engId && a.start_date! <= wkEnd && a.end_date! >= wk) v = Math.max(v, a.percent);
+    return v;
+  };
+  const val = (r: number, c: number) => cellValue(rowEngineers[r].id, weeks[c]);
+  const rect = { r1: Math.min(anchor.r, active.r), r2: Math.max(anchor.r, active.r), c1: Math.min(anchor.c, active.c), c2: Math.max(anchor.c, active.c) };
+
+  useEffect(() => { // keep selection in bounds when the grid changes
+    setActive((a) => ({ r: clamp(a.r, 0, Math.max(0, rows - 1)), c: clamp(a.c, 0, Math.max(0, cols - 1)) }));
+    setAnchor((a) => ({ r: clamp(a.r, 0, Math.max(0, rows - 1)), c: clamp(a.c, 0, Math.max(0, cols - 1)) }));
+  }, [rows, cols]);
+  useEffect(() => { if (editing !== null && editRef.current) { const el = editRef.current; el.focus(); el.setSelectionRange(el.value.length, el.value.length); } }, [editing]);
+  useEffect(() => { const el = gridRef.current?.querySelector<HTMLElement>(`td[data-r="${active.r}"][data-c="${active.c}"]`); el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }, [active]);
+  useEffect(() => { const up = () => { dragging.current = false; }; window.addEventListener('mouseup', up); return () => window.removeEventListener('mouseup', up); }, []);
+
+  function setCells(list: { r: number; c: number; val: number }[]) {
+    const cells: { engineer_id: number; project_id: number; week_start: string; percent: number; role: string | null }[] = [];
+    const ne: Record<string, number> = {};
+    for (const { r, c, val } of list) {
+      if (r < 0 || r >= rows || c < 0 || c >= cols) continue;
+      const e = rowEngineers[r], wk = weeks[c];
+      ne[key(e.id, wk)] = val;
+      cells.push({ engineer_id: e.id, project_id: projectId!, week_start: wk, percent: val, role: e.role_title || null });
+    }
+    if (!cells.length) return;
+    setEdits((p) => ({ ...p, ...ne }));
+    api.setAllocationWeeks(cells).then(() => onChanged?.()).catch((err) => flash((err as Error).message, true));
+  }
+
+  const setSel = (ar: number, ac: number, fr: number, fc: number) => { setAnchor({ r: ar, c: ac }); setActive({ r: fr, c: fc }); };
+  const moveActive = (r: number, c: number, extend: boolean) => { const nr = clamp(r, 0, rows - 1), nc = clamp(c, 0, cols - 1); setActive({ r: nr, c: nc }); if (!extend) setAnchor({ r: nr, c: nc }); };
+
+  function startEdit(r: number, c: number, seed: string) { editCell.current = { r, c }; committed.current = false; setSel(r, c, r, c); setEditing(seed); }
+  function commit(vStr: string, move: 'down' | 'right' | null) {
+    if (committed.current) return; committed.current = true;
+    const { r, c } = editCell.current;
+    const v = parsePct(vStr);
+    if (v !== val(r, c)) setCells([{ r, c, val: v }]);
+    setEditing(null);
+    if (move === 'down') moveActive(r + 1, c, false);
+    else if (move === 'right') moveActive(r, c + 1, false);
+    setTimeout(() => gridRef.current?.focus(), 0);
+  }
+  function cancelEdit() { committed.current = true; setEditing(null); setTimeout(() => gridRef.current?.focus(), 0); }
+
+  function fillDown() { const l: { r: number; c: number; val: number }[] = []; for (let c = rect.c1; c <= rect.c2; c++) { const s = val(rect.r1, c); for (let r = rect.r1 + 1; r <= rect.r2; r++) l.push({ r, c, val: s }); } setCells(l); }
+  function fillRight() { const l: { r: number; c: number; val: number }[] = []; for (let r = rect.r1; r <= rect.r2; r++) { const s = val(r, rect.c1); for (let c = rect.c1 + 1; c <= rect.c2; c++) l.push({ r, c, val: s }); } setCells(l); }
+  function clearSel() { const l: { r: number; c: number; val: number }[] = []; for (let r = rect.r1; r <= rect.r2; r++) for (let c = rect.c1; c <= rect.c2; c++) l.push({ r, c, val: 0 }); setCells(l); }
+  function copyToClipboard(e: React.ClipboardEvent) {
+    const lines: string[] = [];
+    for (let r = rect.r1; r <= rect.r2; r++) { const row: string[] = []; for (let c = rect.c1; c <= rect.c2; c++) row.push(String(val(r, c) || '')); lines.push(row.join('\t')); }
+    e.clipboardData.setData('text/plain', lines.join('\n')); e.preventDefault();
+  }
+  function pasteFrom(text: string) {
+    const linesRaw = text.replace(/\r/g, '').split('\n'); if (linesRaw.length && linesRaw[linesRaw.length - 1] === '') linesRaw.pop();
+    const grid = linesRaw.map((l) => l.split('\t')); if (!grid.length) return;
+    const l: { r: number; c: number; val: number }[] = [];
+    if (grid.length === 1 && grid[0].length === 1 && (rect.r2 > rect.r1 || rect.c2 > rect.c1)) {
+      const v = parsePct(grid[0][0]); for (let r = rect.r1; r <= rect.r2; r++) for (let c = rect.c1; c <= rect.c2; c++) l.push({ r, c, val: v });
+    } else {
+      grid.forEach((rowV, i) => rowV.forEach((raw, j) => { const r = rect.r1 + i, c = rect.c1 + j; if (r < rows && c < cols) l.push({ r, c, val: parsePct(raw) }); }));
+      setSel(rect.r1, rect.c1, Math.min(rows - 1, rect.r1 + grid.length - 1), Math.min(cols - 1, rect.c1 + grid[0].length - 1));
+    }
+    setCells(l);
+  }
+
+  function onGridKey(e: React.KeyboardEvent) {
+    if (editing !== null || !rows || !cols) return;
+    const mod = e.ctrlKey || e.metaKey, k = e.key, { r, c } = active;
+    if (mod && (k === 'd' || k === 'D')) { e.preventDefault(); if (canEdit) fillDown(); return; }
+    if (mod && (k === 'r' || k === 'R')) { e.preventDefault(); if (canEdit) fillRight(); return; }
+    if (mod && (k === 'c' || k === 'C' || k === 'v' || k === 'V' || k === 'a' || k === 'A')) { if (k === 'a' || k === 'A') { e.preventDefault(); setSel(0, 0, rows - 1, cols - 1); } return; } // copy/paste via clipboard events
+    if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); if (canEdit) clearSel(); return; }
+    if (k === 'ArrowUp') { e.preventDefault(); moveActive(r - 1, c, e.shiftKey); return; }
+    if (k === 'ArrowDown') { e.preventDefault(); moveActive(r + 1, c, e.shiftKey); return; }
+    if (k === 'ArrowLeft') { e.preventDefault(); moveActive(r, c - 1, e.shiftKey); return; }
+    if (k === 'ArrowRight') { e.preventDefault(); moveActive(r, c + 1, e.shiftKey); return; }
+    if (k === 'Enter') { e.preventDefault(); moveActive(r + 1, c, false); return; }
+    if (k === 'Tab') { e.preventDefault(); moveActive(r, e.shiftKey ? c - 1 : c + 1, false); return; }
+    if (k === 'F2') { e.preventDefault(); if (canEdit) startEdit(r, c, String(val(r, c) || '')); return; }
+    if (canEdit && k.length === 1 && /[0-9.%]/.test(k)) { e.preventDefault(); startEdit(r, c, k); return; }
+  }
+  function onEditKey(e: React.KeyboardEvent<HTMLInputElement>) {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); commit(e.currentTarget.value, 'down'); }
+    else if (e.key === 'Tab') { e.preventDefault(); commit(e.currentTarget.value, 'right'); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelEdit(); }
+  }
+
+  const notYetRows = engineers.filter((e) => e.active && !rowEngineers.some((r) => r.id === e.id)).sort((a, b) => a.name.localeCompare(b.name));
+
+  return (
+    <div className="grid-page">
+      <div className="grid-controls">
+        <select value={projectId ?? ''} onChange={(e) => setProjectId(Number(e.target.value))}>
+          {projects.slice().sort(compareProjects).map((p) => <option key={p.id} value={p.id}>{p.job_number ? p.job_number + ' · ' : ''}{p.name}</option>)}
+        </select>
+        {canEdit && (
+          <select value={addPick} onChange={(e) => { const id = Number(e.target.value); if (id) { setExtraRows((p) => [...new Set([...p, id])]); setAddPick(''); } }} title="Add a resource row">
+            <option value="">＋ Add resource…</option>
+            {notYetRows.map((e) => <option key={e.id} value={e.id}>{e.name}{e.role_title ? ` — ${e.role_title}` : ''}</option>)}
+          </select>
+        )}
+        <button className="btn" onClick={load} title="Reload from the database">↻ Refresh</button>
+        <span className="hint">Drag to select · type / double-click to edit · <b>Ctrl+C/V</b> copy-paste · <b>Ctrl+D</b> fill down · <b>Ctrl+R</b> fill right · <b>Del</b> clear · paste from Excel.</span>
+      </div>
+
+      <div className="grid-scroll" tabIndex={0} ref={gridRef} onKeyDown={onGridKey} onCopy={copyToClipboard} onPaste={(e) => { if (editing === null) { e.preventDefault(); pasteFrom(e.clipboardData.getData('text')); } }}>
+        {!project ? <div className="muted" style={{ padding: 20 }}>Pick a project.</div> : (
+          <table className="alloc-grid">
+            <thead>
+              <tr>
+                <th className="ag-name">Resource</th>
+                <th className="ag-role">Role / discipline</th>
+                {weeks.map((w) => <th key={w} className="ag-wk">{fmtWk(w)}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {rows === 0 && <tr><td colSpan={2 + cols} className="muted" style={{ padding: 12 }}>No resources on this project yet — use “Add resource…”.</td></tr>}
+              {rowEngineers.map((e, r) => (
+                <tr key={e.id}>
+                  <td className="ag-name">{e.name}{e.is_external ? <span className="ext">EXT</span> : null}</td>
+                  <td className="ag-role">{e.role_title || ''}</td>
+                  {weeks.map((w, c) => {
+                    const v = cellValue(e.id, w);
+                    const inSel = r >= rect.r1 && r <= rect.r2 && c >= rect.c1 && c <= rect.c2;
+                    const isActive = active.r === r && active.c === c;
+                    return (
+                      <td key={w} data-r={r} data-c={c} className={`ag-cell ${v > 100 ? 'over' : v > 0 ? 'on' : ''} ${inSel ? 'sel' : ''} ${isActive ? 'active' : ''}`}
+                        onMouseDown={(ev) => { if (ev.button !== 0) return; ev.preventDefault(); gridRef.current?.focus(); if (editing !== null) commit(editRef.current?.value ?? '', null); if (ev.shiftKey) setActive({ r, c }); else setSel(r, c, r, c); dragging.current = true; }}
+                        onMouseEnter={() => { if (dragging.current) setActive({ r, c }); }}
+                        onDoubleClick={() => canEdit && startEdit(r, c, String(v || ''))}>
+                        {isActive && editing !== null
+                          ? <input ref={editRef} className="ag-edit" type="text" inputMode="numeric" defaultValue={editing} onKeyDown={onEditKey} onBlur={(ev) => commit(ev.target.value, null)} />
+                          : <span className="ag-val">{v || ''}</span>}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </div>
+  );
+}
