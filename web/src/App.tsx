@@ -12,6 +12,9 @@ import { Histogram } from './components/Histogram';
 import { GridView } from './components/GridView';
 import { PrintView } from './components/PrintView';
 
+// App version — bump this on each release so users can see when it's been updated.
+export const APP_VERSION = '1.0';
+
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
@@ -277,6 +280,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
         <div className="brand">
           <img className="brand-logo" src="/ofi-logo.png" alt="OFi — Powering Innovation" />
           <span className="sub">Engineering Resourcing</span>
+          <span className="app-version" title="App version">v{APP_VERSION}</span>
         </div>
         <div className="btn-group" style={{ marginLeft: 14 }}>
           <button className={view === 'timeline' ? 'active' : ''} onClick={() => setView('timeline')}>Timeline</button>
