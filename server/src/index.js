@@ -9,7 +9,7 @@ import { authenticate, hashPassword } from './lib/auth.js';
 import { authRouter } from './routes/auth.js';
 import { engineersRouter } from './routes/engineers.js';
 import { projectsRouter } from './routes/projects.js';
-import { allocationsRouter } from './routes/allocations.js';
+import { allocationsRouter, coalesceAll } from './routes/allocations.js';
 import { leaveRouter } from './routes/leave.js';
 import { requirementsRouter } from './routes/requirements.js';
 import { rolesRouter } from './routes/roles.js';
@@ -31,6 +31,7 @@ initSchema();
 seedAdmin();
 maybeAutoImport();
 seedRolesIfEmpty();
+coalesceAll(); // heal any week-by-week grid fragments left in the DB (safe: merges only identical, contiguous rows)
 
 const app = express();
 app.use(cors());

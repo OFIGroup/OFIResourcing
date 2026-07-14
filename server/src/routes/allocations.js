@@ -81,12 +81,31 @@ function setWeekOnce(eng, proj, wkStart, pct, role, email) {
 }
 const clampPct = (v) => Math.max(0, Math.min(500, Math.round(Number(v) || 0)));
 const isMonday = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+const plusDay = (iso) => { const [y, m, d] = iso.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d) + 86400000).toISOString().slice(0, 10); };
+
+// Merge contiguous allocations with identical attributes for one engineer+project into single records,
+// so week-by-week grid edits don't leave many identical fragments. Runs inside the caller's transaction.
+function coalesce(projId, engId) {
+  const rows = db.prepare(`SELECT * FROM allocations WHERE project_id=? AND engineer_id=? AND start_date IS NOT NULL AND end_date IS NOT NULL ORDER BY start_date, end_date`).all(projId, engId);
+  const same = (a, b) => (a.role || '') === (b.role || '') && a.percent === b.percent && (a.task_name || '') === (b.task_name || '')
+    && (a.percent_complete || 0) === (b.percent_complete || 0) && (a.status || '') === (b.status || '') && (a.comments || '') === (b.comments || '') && (a.predecessors || '') === (b.predecessors || '');
+  const upd = db.prepare('UPDATE allocations SET end_date=? WHERE id=?');
+  const del = db.prepare('DELETE FROM allocations WHERE id=?');
+  let cur = null, merged = 0;
+  for (const a of rows) {
+    if (cur && same(cur, a) && a.start_date <= plusDay(cur.end_date)) {          // adjacent or overlapping + identical
+      if (a.end_date > cur.end_date) { cur.end_date = a.end_date; upd.run(cur.end_date, cur.id); }
+      del.run(a.id); merged++;
+    } else cur = a;
+  }
+  return merged;
+}
 
 allocationsRouter.post('/set-week', requireEditor, (req, res) => {
   const b = req.body || {};
   const eng = Number(b.engineer_id), proj = Number(b.project_id);
   if (!eng || !proj || !isMonday(b.week_start)) return res.status(400).json({ error: 'engineer_id, project_id and week_start (YYYY-MM-DD) required' });
-  db.transaction(() => setWeekOnce(eng, proj, b.week_start, clampPct(b.percent), b.role || null, req.user.email))();
+  db.transaction(() => { setWeekOnce(eng, proj, b.week_start, clampPct(b.percent), b.role || null, req.user.email); coalesce(proj, eng); })();
   res.json({ ok: true });
 });
 
@@ -95,9 +114,23 @@ allocationsRouter.post('/set-weeks', requireEditor, (req, res) => {
   const cells = Array.isArray(req.body?.cells) ? req.body.cells : null;
   if (!cells) return res.status(400).json({ error: 'cells array required' });
   const valid = cells.filter((c) => Number(c.engineer_id) && Number(c.project_id) && isMonday(c.week_start));
-  db.transaction(() => { for (const c of valid) setWeekOnce(Number(c.engineer_id), Number(c.project_id), c.week_start, clampPct(c.percent), c.role || null, req.user.email); })();
+  db.transaction(() => {
+    const pairs = new Set();
+    for (const c of valid) { setWeekOnce(Number(c.engineer_id), Number(c.project_id), c.week_start, clampPct(c.percent), c.role || null, req.user.email); pairs.add(`${c.project_id}:${c.engineer_id}`); }
+    for (const p of pairs) { const [pr, en] = p.split(':').map(Number); coalesce(pr, en); }
+  })();
   res.json({ count: valid.length });
 });
+
+// Merge already-fragmented allocations across the whole database (safe: only merges identical, contiguous rows).
+export function coalesceAll() {
+  const pairs = db.prepare(`SELECT DISTINCT project_id, engineer_id FROM allocations WHERE start_date IS NOT NULL AND end_date IS NOT NULL`).all();
+  let merged = 0;
+  db.transaction(() => { for (const p of pairs) merged += coalesce(p.project_id, p.engineer_id); })();
+  return merged;
+}
+
+allocationsRouter.post('/coalesce', requireEditor, (_req, res) => res.json({ merged: coalesceAll() }));
 
 allocationsRouter.delete('/:id', requireEditor, (req, res) => {
   db.prepare('DELETE FROM allocations WHERE id = ?').run(req.params.id);
