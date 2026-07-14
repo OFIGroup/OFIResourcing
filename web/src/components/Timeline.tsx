@@ -15,6 +15,7 @@ interface Props {
   requirements: Requirement[];
   filteredProject: Project | null;
   roleFilter: string | 'all';         // when a role is filtered, the demand row reflects only that role
+  sortMode: 'name' | 'allocDesc' | 'allocAsc';  // row order: name, or by peak allocation (name tiebreak)
   rangeStart: string;
   rangeDays: number;
   pxPerDay: number;
@@ -114,6 +115,28 @@ export function Timeline(p: Props) {
     }
     return map;
   }, [p.engineers, effective, effectiveAll, rangeStart, columns]);
+
+  // peak load per engineer over the visible window (drives the "% allocation" sort)
+  const engineerPeak = useMemo(() => {
+    const m = new Map<number, number>();
+    for (const e of p.engineers) {
+      let mx = 0;
+      const util = byEngineer.get(e.id)?.util;
+      if (util) for (const v of util.values()) if (v > mx) mx = v;
+      m.set(e.id, mx);
+    }
+    return m;
+  }, [p.engineers, byEngineer]);
+
+  // rows sorted by name (default), or by peak allocation with name as the tiebreaker
+  const sortedEngineers = useMemo(() => {
+    const byName = (a: Engineer, b: Engineer) => a.name.localeCompare(b.name);
+    const list = p.engineers.slice();
+    if (p.sortMode === 'allocDesc') list.sort((a, b) => (engineerPeak.get(b.id) || 0) - (engineerPeak.get(a.id) || 0) || byName(a, b));
+    else if (p.sortMode === 'allocAsc') list.sort((a, b) => (engineerPeak.get(a.id) || 0) - (engineerPeak.get(b.id) || 0) || byName(a, b));
+    else list.sort(byName);
+    return list;
+  }, [p.engineers, engineerPeak, p.sortMode]);
 
   const leaveByEng = useMemo(() => {
     const map = new Map<number, Leave[]>();
@@ -341,7 +364,7 @@ export function Timeline(p: Props) {
               </div>
             </div>
           )}
-          {p.engineers.map((e) => {
+          {sortedEngineers.map((e) => {
             const data = byEngineer.get(e.id)!;
             const workSet = workDaysByEng.get(e.id) || parseWorkDays(e.work_days);
             const laneCount = Math.max(1, data.lanes.length);

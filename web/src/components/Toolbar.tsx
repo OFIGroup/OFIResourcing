@@ -18,6 +18,7 @@ interface Props {
   pms: string[]; pmFilter: string | 'all'; setPmFilter: (v: string | 'all') => void;
   departments: string[]; deptFilter: string | 'all'; setDeptFilter: (v: string | 'all') => void;
   roleOptions: string[]; roleFilter: string | 'all'; setRoleFilter: (v: string | 'all') => void;
+  sortMode: 'name' | 'allocDesc' | 'allocAsc'; setSortMode: (v: 'name' | 'allocDesc' | 'allocAsc') => void;
   canEdit: boolean; isAdmin: boolean;
   onNewAllocation: () => void; onNewLeave: () => void; onNewUnavail: () => void; onManage: () => void;
 }
@@ -64,6 +65,12 @@ export function Toolbar(p: Props) {
         {p.engineers.filter((e) => e.active).sort((a, b) => a.name.localeCompare(b.name)).map((e) => (
           <option key={e.id} value={e.id}>{e.name}</option>
         ))}
+      </select>
+
+      <select value={p.sortMode} onChange={(e) => p.setSortMode(e.target.value as 'name' | 'allocDesc' | 'allocAsc')} title="Sort resource rows">
+        <option value="name">Sort: Name</option>
+        <option value="allocDesc">Sort: Allocation ↓ (most first)</option>
+        <option value="allocAsc">Sort: Allocation ↑ (least first)</option>
       </select>
 
       <label className="check">

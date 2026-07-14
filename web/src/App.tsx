@@ -37,6 +37,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [pmFilter, setPmFilter] = useState<string | 'all'>('all');
   const [deptFilter, setDeptFilter] = useState<string | 'all'>('all');
   const [roleFilter, setRoleFilter] = useState<string | 'all'>('all');
+  const [sortMode, setSortMode] = useState<'name' | 'allocDesc' | 'allocAsc'>('name');
 
   const [view, setView] = useState<'timeline' | 'demand' | 'grid'>('timeline');
   const [engineers, setEngineers] = useState<Engineer[]>([]);
@@ -305,6 +306,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             pms={pms} pmFilter={pmFilter} setPmFilter={setPmFilter}
             departments={departments} deptFilter={deptFilter} setDeptFilter={setDeptFilter}
             roleOptions={resourceRoles} roleFilter={roleFilter} setRoleFilter={setRoleFilter}
+            sortMode={sortMode} setSortMode={setSortMode}
             canEdit={canEdit}
             onNewAllocation={() => setEditAlloc({ percent: 100, start_date: rangeStart, end_date: addDays(rangeStart, 9), project_id: projectFilter === 'all' ? undefined : projectFilter })}
             onNewLeave={() => setEditLeave({ percent: 100, start_date: rangeStart, end_date: rangeStart, type: 'Annual Leave', approval_status: 'Approved' })}
@@ -324,6 +326,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             requirements={projectFilter === 'all' ? [] : projReqs}
             filteredProject={projectFilter === 'all' ? null : (projects.find((p) => p.id === projectFilter) || null)}
             roleFilter={roleFilter}
+            sortMode={sortMode}
             rangeStart={rangeStart}
             rangeDays={cfg.days}
             pxPerDay={cfg.px}
