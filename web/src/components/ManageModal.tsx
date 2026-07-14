@@ -76,7 +76,7 @@ export function ManageModal(p: Props) {
             <>
               <div className="hint">Toggle each person's working days. Non-working days don't count toward their capacity.</div>
               <div className="manage-list">
-                {p.engineers.map((e) => {
+                {p.engineers.slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => {
                   const wd = parseWorkDays(e.work_days);
                   return (
                     <div className="manage-row" key={e.id}>
