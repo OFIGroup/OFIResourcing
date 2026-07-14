@@ -21,7 +21,7 @@ projectsRouter.post('/', requireEditor, (req, res) => {
 });
 
 projectsRouter.patch('/:id', requireEditor, (req, res) => {
-  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order'];
+  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived'];
   const sets = [];
   const vals = [];
   for (const f of fields) {

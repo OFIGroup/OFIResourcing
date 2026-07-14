@@ -8,6 +8,7 @@ export interface Engineer {
 export interface Project {
   id: number; job_number: string | null; name: string; pm: string | null; site: string | null;
   category: string | null; status: string | null; hard_deadline: string | null; color: string | null; sort_order: number;
+  archived?: number;
 }
 export interface Allocation {
   id: number; engineer_id: number; project_id: number; task_name: string | null; role: string | null;

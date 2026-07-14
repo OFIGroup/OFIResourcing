@@ -137,6 +137,7 @@ export function initSchema() {
   ensureColumn('engineers', 'work_days', "work_days TEXT NOT NULL DEFAULT '1,2,3,4,5'");
   ensureColumn('engineers', 'department', "department TEXT NOT NULL DEFAULT 'Engineering'");
   ensureColumn('allocations', 'role', 'role TEXT');
+  ensureColumn('projects', 'archived', 'archived INTEGER NOT NULL DEFAULT 0');
 }
 
 function ensureColumn(table, col, ddl) {

@@ -236,8 +236,11 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
     catch (e) { flash((e as Error).message, true); loadStatic(); }
   }, [flash, loadStatic, loadWindow]);
 
+  // archived projects are hidden from the working views (selectors, timeline, their allocations) but kept for restore
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  const archivedProjIds = useMemo(() => new Set(projects.filter((p) => p.archived).map((p) => p.id)), [projects]);
   const projectPm = useMemo(() => new Map(projects.map((p) => [p.id, p.pm || ''])), [projects]);
-  const pms = useMemo(() => [...new Set(projects.map((p) => p.pm).filter(Boolean) as string[])].sort(), [projects]);
+  const pms = useMemo(() => [...new Set(activeProjects.map((p) => p.pm).filter(Boolean) as string[])].sort(), [activeProjects]);
   const departments = useMemo(() => [...new Set(engineers.map((e) => e.department || 'Engineering'))].sort(), [engineers]);
   // role/discipline options, ordered by the standard-role priority then alphabetically
   const resourceRoles = useMemo(() => {
@@ -248,9 +251,13 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   // allocations matching the project + PM filters (both AND together)
   const visibleAllocations = useMemo(() => allocations.filter((a) =>
+    !archivedProjIds.has(a.project_id) &&
     (projectFilter === 'all' || a.project_id === projectFilter) &&
     (pmFilter === 'all' || projectPm.get(a.project_id) === pmFilter)
-  ), [allocations, projectFilter, pmFilter, projectPm]);
+  ), [allocations, projectFilter, pmFilter, projectPm, archivedProjIds]);
+
+  // utilisation/sparklines exclude archived-project allocations too
+  const utilAllocations = useMemo(() => allocations.filter((a) => !archivedProjIds.has(a.project_id)), [allocations, archivedProjIds]);
 
   const visibleEngineers = useMemo(() => {
     let list = engineers.filter((e) => e.active);
@@ -284,13 +291,13 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
 
       {view === 'grid' ? (
         <GridView
-          projects={projects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
+          projects={activeProjects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
           initialProjectId={projectFilter === 'all' ? null : projectFilter}
           onChanged={() => loadWindow()}
         />
       ) : view === 'demand' ? (
         <Histogram
-          projects={projects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
+          projects={activeProjects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
           initialProjectId={projectFilter === 'all' ? null : projectFilter}
           onProjectChanged={() => { loadWindow(); if (projectFilter !== 'all') api.requirements(projectFilter).then(setProjReqs).catch(() => {}); }}
         />
@@ -300,7 +307,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             zoom={zoom} setZoom={setZoom}
             rangeStart={rangeStart} setRangeStart={setRangeStart} rangeDays={cfg.days}
             showWeekends={showWeekends} setShowWeekends={setShowWeekends}
-            projects={projects} engineers={engineers}
+            projects={activeProjects} engineers={engineers}
             projectFilter={projectFilter} setProjectFilter={setProjectFilter}
             engineerFilter={engineerFilter} setEngineerFilter={setEngineerFilter}
             pms={pms} pmFilter={pmFilter} setPmFilter={setPmFilter}
@@ -319,12 +326,12 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             engineers={visibleEngineers}
             allEngineers={engineers}
             allocations={visibleAllocations}
-            utilAllocations={allocations}
+            utilAllocations={utilAllocations}
             leave={leave}
             unavailability={unavail}
-            projects={projects}
+            projects={activeProjects}
             requirements={projectFilter === 'all' ? [] : projReqs}
-            filteredProject={projectFilter === 'all' ? null : (projects.find((p) => p.id === projectFilter) || null)}
+            filteredProject={projectFilter === 'all' ? null : (activeProjects.find((p) => p.id === projectFilter) || null)}
             roleFilter={roleFilter}
             sortMode={sortMode}
             rangeStart={rangeStart}
@@ -344,7 +351,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
 
       {editAlloc && (
         <AllocationModal
-          value={editAlloc} engineers={engineers} projects={projects} roles={roles}
+          value={editAlloc} engineers={engineers} projects={activeProjects} roles={roles}
           canEdit={canEdit}
           onClose={() => setEditAlloc(null)} onSave={saveAllocation} onDelete={deleteAllocation}
           onCreateResource={createResourceInline} onCreateProject={createProjectInline}

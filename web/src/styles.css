@@ -151,6 +151,9 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 
 /* working-day toggles in Manage */
 .manage-row .nm-line { display: block; font-weight: 500; }
+.archived-block { margin: 6px 0 2px; border-top: 1px dashed var(--line-strong); }
+.archived-block summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 2px; }
+.archived-block .manage-row { opacity: .8; }
 .manage-row .role-line { display: flex; gap: 6px; margin-top: 3px; }
 .manage-row .role-line .role-edit { flex: 1; min-width: 0; }
 .manage-row .role-line .dept-edit { width: 130px; }

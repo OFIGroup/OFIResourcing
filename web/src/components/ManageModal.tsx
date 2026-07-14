@@ -76,7 +76,7 @@ export function ManageModal(p: Props) {
             <>
               <div className="hint">Toggle each person's working days. Non-working days don't count toward their capacity.</div>
               <div className="manage-list">
-                {p.engineers.slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => {
+                {p.engineers.filter((e) => e.active).slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => {
                   const wd = parseWorkDays(e.work_days);
                   return (
                     <div className="manage-row" key={e.id}>
@@ -107,6 +107,8 @@ export function ManageModal(p: Props) {
                             }}>{l}</button>
                         ))}
                       </span>
+                      <button className="btn ghost" disabled={busy} title="Hide from views, keep the data — restorable below"
+                        onClick={() => run(() => p.onUpdateEngineer(e.id, { active: 0 }))}>Archive</button>
                       <button className="btn ghost del" disabled={busy}
                         onClick={() => { if (confirm(`Remove ${e.name}? This also deletes their allocations.`)) run(() => p.onDeleteEngineer(e.id)); }}>
                         Remove
@@ -115,6 +117,19 @@ export function ManageModal(p: Props) {
                   );
                 })}
               </div>
+              {p.engineers.some((e) => !e.active) && (
+                <details className="archived-block">
+                  <summary>Archived resources ({p.engineers.filter((e) => !e.active).length})</summary>
+                  {p.engineers.filter((e) => !e.active).slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => (
+                    <div className="manage-row" key={e.id}>
+                      <span className="grow">{e.name}{e.role_title ? <span className="muted"> · {e.role_title}</span> : null}</span>
+                      <button className="btn" disabled={busy} onClick={() => run(() => p.onUpdateEngineer(e.id, { active: 1 }))}>Restore</button>
+                      <button className="btn ghost del" disabled={busy}
+                        onClick={() => { if (confirm(`Permanently remove ${e.name}? This deletes their allocations too.`)) run(() => p.onDeleteEngineer(e.id)); }}>×</button>
+                    </div>
+                  ))}
+                </details>
+              )}
               <div className="manage-add">
                 <div className="row2">
                   <input type="text" placeholder="Name *" value={eName} onChange={(ev) => setEName(ev.target.value)} />
@@ -144,12 +159,14 @@ export function ManageModal(p: Props) {
             <>
               <div className="hint">Click Edit to change a project's number (e.g. TBA → real number), name, client or status.</div>
               <div className="manage-list">
-                {p.projects.slice().sort(compareProjects).map((pr) => (
+                {p.projects.filter((pr) => !pr.archived).slice().sort(compareProjects).map((pr) => (
                   <div className="manage-row" key={pr.id}>
                     <span className="grow">{pr.job_number ? <b>{pr.job_number}</b> : <span className="muted">(no #)</span>} {pr.name}
                       {pr.category ? <span className="muted"> · {pr.category}</span> : null}</span>
                     <button className="btn ghost" onClick={() => setEditProject(pr)}>Edit</button>
                     <button className="btn ghost" onClick={() => { setMergeSource(pr); setMergeTarget(''); }}>Merge…</button>
+                    <button className="btn ghost" disabled={busy} title="Hide from views, keep the data — restorable below"
+                      onClick={() => run(() => p.onUpdateProject(pr.id, { archived: 1 }))}>Archive</button>
                     <button className="btn ghost del" disabled={busy}
                       onClick={() => { if (confirm(`Remove "${pr.name}"? This also deletes its allocations.`)) run(() => p.onDeleteProject(pr.id)); }}>
                       Remove
@@ -157,6 +174,19 @@ export function ManageModal(p: Props) {
                   </div>
                 ))}
               </div>
+              {p.projects.some((pr) => pr.archived) && (
+                <details className="archived-block">
+                  <summary>Archived projects ({p.projects.filter((pr) => pr.archived).length})</summary>
+                  {p.projects.filter((pr) => pr.archived).slice().sort(compareProjects).map((pr) => (
+                    <div className="manage-row" key={pr.id}>
+                      <span className="grow">{pr.job_number ? <b>{pr.job_number}</b> : <span className="muted">(no #)</span>} {pr.name}</span>
+                      <button className="btn" disabled={busy} onClick={() => run(() => p.onUpdateProject(pr.id, { archived: 0 }))}>Restore</button>
+                      <button className="btn ghost del" disabled={busy}
+                        onClick={() => { if (confirm(`Permanently remove "${pr.name}"? This deletes its allocations too.`)) run(() => p.onDeleteProject(pr.id)); }}>×</button>
+                    </div>
+                  ))}
+                </details>
+              )}
               <div className="manage-add">
                 <div className="row2">
                   <input type="text" placeholder="Job number" value={pJob} onChange={(ev) => setPJob(ev.target.value)} />
