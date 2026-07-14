@@ -62,6 +62,20 @@ export function BulkRequirementsModal({ projectLabel, onClose, onSubmit }: Props
     } finally { setBusy(false); }
   }
 
+  // download a CSV template (opens in Excel) with the expected columns + example rows to populate
+  function downloadSample() {
+    const rows = [
+      ['Position/Role', 'FTEs', 'Start Date', 'End Date'],
+      ['Senior Engineer', '2', '01/08/2026', '30/09/2026'],
+      ['Drafter', '1.5', '01/08/2026', '15/10/2026'],
+      ['', '1', '01/08/2026', '15/10/2026'],
+    ];
+    const csv = rows.map((r) => r.map((c) => (/[",\n]/.test(c) ? `"${c.replace(/"/g, '""')}"` : c)).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a'); a.href = url; a.download = 'requirements-template.csv'; a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="modal-bg" onMouseDown={onClose}>
       <div className="modal" style={{ width: 720 }} onMouseDown={(e) => e.stopPropagation()}>
@@ -105,6 +119,7 @@ export function BulkRequirementsModal({ projectLabel, onClose, onSubmit }: Props
           )}
         </div>
         <div className="foot">
+          <button className="btn left" onClick={downloadSample} title="Download a CSV template to fill in and paste back">⤓ Sample spreadsheet</button>
           <button className="btn" onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy || !valid.length} onClick={submit}>Add {valid.length || ''} requirement{valid.length === 1 ? '' : 's'}</button>
         </div>
