@@ -1,14 +1,47 @@
-export interface User { id: number; email: string; name: string; role: 'admin' | 'pm' | 'viewer'; created_at?: string; }
+export type Role4 = 'leadership' | 'manager' | 'supervisor' | 'employee';
+export interface User {
+  id: number; email: string; name: string; role: Role4;
+  engineer_id?: number | null; teams?: string[]; created_at?: string;
+}
+// Access-level labels + capability helpers, shared by the UI.
+export const ROLE_LABELS: Record<Role4, string> = {
+  leadership: 'Leadership / HR', manager: 'Manager', supervisor: 'Supervisor', employee: 'Employee',
+};
+export const ROLE_HELP: Record<Role4, string> = {
+  leadership: 'Sees everything, all rates, and manages users.',
+  manager: 'Can edit. Sees their team(s) and anyone on projects they manage.',
+  supervisor: 'Read-only. Sees their team’s allocations. No rates.',
+  employee: 'Read-only. Sees their own and their team’s allocations. No rates.',
+};
+export const canEditRole = (r: string) => r === 'leadership' || r === 'manager';
+// Charge-out rates + the Costs view are visible to leadership and managers only.
+export const canSeeRates = (r: string) => r === 'leadership' || r === 'manager';
+export interface Manager { id: number; name: string; email: string; role: string; }
+export interface ProjectRate { role: string; rate: number; } // role '' = project default
+export interface CostRow {
+  project_id: number; job_number: string | null; name: string; category: string | null; archived?: number;
+  fteDays: number; revenue: number; cost: number; costComplete: boolean; margin: number | null;
+}
+export interface Costing { from: string; to: string; rows: CostRow[]; totals: { fteDays: number; revenue: number; cost: number; costComplete: boolean; margin: number | null }; }
+export interface ForecastPerson { engineer_id: number; engineer_name: string; role: string | null; fteDays: number; revenue: number; cost: number; costSeen: boolean; charge_rate: number; cost_rate: number | null; }
+export interface ForecastRow {
+  project_id: number; job_number: string | null; name: string; category: string | null; archived?: number;
+  start: string; end: string; fteDays: number; revenue: number; cost: number; costComplete: boolean;
+  margin: number | null; marginPct: number | null; breakdown: ForecastPerson[];
+}
+export interface Forecast { rows: ForecastRow[]; totals: { fteDays: number; revenue: number; cost: number; costComplete: boolean; margin: number | null; marginPct: number | null }; }
 export interface Engineer {
   id: number; name: string; email: string | null; role_title: string | null;
   capacity: number; is_external: number; active: number; color: string | null; sort_order: number;
   work_days: string; // ISO weekdays worked, e.g. "1,2,3,4,5" (Mon=1..Sun=7)
   department: string;
+  cost_rate?: number | null;   // internal cost ($/day); null when the viewer isn't allowed to see it
+  manager_id?: number | null;  // reports-to (another engineer)
 }
 export interface Project {
   id: number; job_number: string | null; name: string; pm: string | null; site: string | null;
   category: string | null; status: string | null; hard_deadline: string | null; color: string | null; sort_order: number;
-  archived?: number;
+  archived?: number; manager_id?: number | null;
 }
 export interface Allocation {
   id: number; engineer_id: number; project_id: number; task_name: string | null; role: string | null;
@@ -17,6 +50,11 @@ export interface Allocation {
   engineer_name?: string; project_name?: string; job_number?: string | null; project_color?: string | null; category?: string | null;
 }
 export interface Role { id: number; name: string; sort_order: number; }
+export interface Roster { id: number; project_id: number; cycle_weeks: number; on_days: string; anchor_date: string; }
+export interface RosterMember {
+  id: number; roster_id: number; engineer_id: number; engineer_name?: string;
+  offset_weeks: number; start_date: string | null; end_date: string | null; percent: number; role: string | null;
+}
 export interface Delay { id: number; project_id: number; from_date: string; days: number; mode: string; created_at?: string; }
 export interface Requirement {
   id: number; project_id: number; role: string | null; required_fte: number;
@@ -79,8 +117,9 @@ export const api = {
   me: () => req<{ user: User }>('GET', '/auth/me'),
 
   users: () => req<User[]>('GET', '/auth/users'),
-  createUser: (u: { email: string; name: string; password: string; role: string }) => req<{ id: number }>('POST', '/auth/users', u),
-  updateUser: (id: number, u: { name?: string; role?: string; password?: string }) => req<{ ok: boolean }>('PATCH', `/auth/users/${id}`, u),
+  managers: () => req<Manager[]>('GET', '/auth/managers'),
+  createUser: (u: { email: string; name: string; password: string; role: string; engineer_id?: number | null; teams?: string[] }) => req<{ id: number }>('POST', '/auth/users', u),
+  updateUser: (id: number, u: { name?: string; role?: string; password?: string; engineer_id?: number | null; teams?: string[] }) => req<{ ok: boolean }>('PATCH', `/auth/users/${id}`, u),
   deleteUser: (id: number) => req<{ ok: boolean }>('DELETE', `/auth/users/${id}`),
 
   engineers: () => req<Engineer[]>('GET', '/engineers'),
@@ -93,6 +132,15 @@ export const api = {
   updateProject: (id: number, p: Partial<Project>) => req<Project>('PATCH', `/projects/${id}`, p),
   deleteProject: (id: number) => req<void>('DELETE', `/projects/${id}`),
   mergeProject: (sourceId: number, intoId: number) => req<{ allocations: number; requirements: number }>('POST', `/projects/${sourceId}/merge`, { into: intoId }),
+  projectRates: (id: number) => req<ProjectRate[]>('GET', `/projects/${id}/rates`),
+  setProjectRates: (id: number, rates: ProjectRate[]) => req<{ ok: boolean }>('PUT', `/projects/${id}/rates`, { rates }),
+  getRoster: (id: number) => req<{ roster: Roster | null; members: RosterMember[] }>('GET', `/projects/${id}/roster`),
+  setRoster: (id: number, pattern: { cycle_weeks: number; on_days: string; anchor_date: string }) => req<Roster>('PUT', `/projects/${id}/roster`, pattern),
+  deleteRoster: (id: number) => req<{ ok: boolean }>('DELETE', `/projects/${id}/roster`),
+  populateRoster: (id: number) => req<{ added: number; members: RosterMember[] }>('POST', `/projects/${id}/roster/populate`),
+  updateRosterMember: (id: number, mid: number, patch: Partial<RosterMember>) => req<{ ok: boolean }>('PATCH', `/projects/${id}/roster/members/${mid}`, patch),
+  deleteRosterMember: (id: number, mid: number) => req<{ ok: boolean }>('DELETE', `/projects/${id}/roster/members/${mid}`),
+  applyRoster: (id: number) => req<{ members: number; created: number; cleared: number }>('POST', `/projects/${id}/roster/apply`),
   shiftProject: (id: number, days: number) => req<{ allocations: number; requirements: number }>('POST', `/projects/${id}/shift`, { days }),
   delayProject: (id: number, from: string, days: number, mode: 'extend' | 'split') => req<{ shifted: number; extended: number; split: number; id: number }>('POST', `/projects/${id}/delay`, { from, days, mode }),
   listDelays: (id: number) => req<Delay[]>('GET', `/projects/${id}/delays`),
@@ -132,6 +180,9 @@ export const api = {
 
   utilisation: (from: string, to: string, weekends = false) =>
     req<Utilisation>('GET', `/utilisation?from=${from}&to=${to}${weekends ? '&weekends=1' : ''}`),
+
+  costing: (from: string, to: string) => req<Costing>('GET', `/costing?from=${from}&to=${to}`),
+  forecast: () => req<Forecast>('GET', '/forecast'),
 
   exportWorkbook: async (): Promise<Blob> => {
     const res = await fetch('/api/export.xlsx', { headers: token ? { Authorization: `Bearer ${token}` } : {} });

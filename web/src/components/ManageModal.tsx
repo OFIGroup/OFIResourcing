@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
-import { api, compareProjects, Engineer, Project, Role, User } from '../lib/api';
+import { api, compareProjects, Engineer, Manager, Project, Role, ROLE_HELP, ROLE_LABELS, Role4, User } from '../lib/api';
 import { parseWorkDays } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
+import { RosterModal } from './RosterModal';
+
+const ROLE4: Role4[] = ['leadership', 'manager', 'supervisor', 'employee'];
 
 const DOW = [{ d: 1, l: 'M' }, { d: 2, l: 'T' }, { d: 3, l: 'W' }, { d: 4, l: 'T' }, { d: 5, l: 'F' }, { d: 6, l: 'S' }, { d: 7, l: 'S' }];
 
@@ -10,6 +13,7 @@ interface Props {
   projects: Project[];
   roles: Role[];
   isAdmin: boolean;
+  canEdit: boolean;
   currentEmail: string;
   onClose: () => void;
   onAddEngineer: (e: Partial<Engineer>) => Promise<void>;
@@ -32,11 +36,18 @@ export function ManageModal(p: Props) {
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
   const [uPass, setUPass] = useState('');
-  const [uRole, setURole] = useState('viewer');
+  const [uRole, setURole] = useState<Role4>('employee');
+  const [uEngId, setUEngId] = useState<number | ''>('');
   const loadUsers = () => { if (p.isAdmin) api.users().then(setUsers).catch(() => {}); };
   useEffect(loadUsers, [p.isAdmin]);
 
+  // candidate project managers, for assigning a project's manager (any editor can assign)
+  const [managers, setManagers] = useState<Manager[]>([]);
+  useEffect(() => { if (p.canEdit) api.managers().then(setManagers).catch(() => {}); }, [p.canEdit]);
+  const [pManager, setPManager] = useState<number | ''>('');
+
   const [editProject, setEditProject] = useState<Project | null>(null);
+  const [rosterProject, setRosterProject] = useState<Project | null>(null);
   const [mergeSource, setMergeSource] = useState<Project | null>(null);
   const [mergeTarget, setMergeTarget] = useState<number | ''>('');
   const [importDetails, setImportDetails] = useState(true);
@@ -96,6 +107,18 @@ export function ManageModal(p: Props) {
                             onKeyDown={(ev) => { if (ev.key === 'Enter') (ev.target as HTMLInputElement).blur(); }}
                             onBlur={(ev) => { const v = ev.target.value.trim(); if (v !== (e.email || '')) run(() => p.onUpdateEngineer(e.id, { email: v || null })); }} />
                         </span>
+                        {p.isAdmin && (
+                          <span className="role-line cost-line">
+                            <input className="rate-edit" type="number" min="0" step="1" defaultValue={e.cost_rate ?? ''} placeholder="cost $/day" title="Internal cost rate ($/day)" disabled={busy}
+                              onKeyDown={(ev) => { if (ev.key === 'Enter') (ev.target as HTMLInputElement).blur(); }}
+                              onBlur={(ev) => { const v = ev.target.value.trim() === '' ? 0 : Number(ev.target.value); if (v !== (e.cost_rate ?? 0)) run(() => p.onUpdateEngineer(e.id, { cost_rate: v })); }} />
+                            <select className="mgr-edit" value={e.manager_id ?? ''} title="Reports to (drives who can see this person's cost rate)" disabled={busy}
+                              onChange={(ev) => run(() => p.onUpdateEngineer(e.id, { manager_id: ev.target.value ? Number(ev.target.value) : null }))}>
+                              <option value="">— reports to —</option>
+                              {p.engineers.filter((m) => m.active && m.id !== e.id).slice().sort((a, b) => a.name.localeCompare(b.name)).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                            </select>
+                          </span>
+                        )}
                       </span>
                       <span className="wd-toggle">
                         {DOW.map(({ d, l }) => (
@@ -164,6 +187,7 @@ export function ManageModal(p: Props) {
                     <span className="grow">{pr.job_number ? <b>{pr.job_number}</b> : <span className="muted">(no #)</span>} {pr.name}
                       {pr.category ? <span className="muted"> · {pr.category}</span> : null}</span>
                     <button className="btn ghost" onClick={() => setEditProject(pr)}>Edit</button>
+                    {p.canEdit && <button className="btn ghost" onClick={() => setRosterProject(pr)} title="Set a work/R&R rotation for this project">Roster…</button>}
                     <button className="btn ghost" onClick={() => { setMergeSource(pr); setMergeTarget(''); }}>Merge…</button>
                     <button className="btn ghost" disabled={busy} title="Hide from views, keep the data — restorable below"
                       onClick={() => run(() => p.onUpdateProject(pr.id, { archived: 1 }))}>Archive</button>
@@ -193,11 +217,17 @@ export function ManageModal(p: Props) {
                   <input type="text" placeholder="PM" value={pPm} onChange={(ev) => setPPm(ev.target.value)} />
                 </div>
                 <input type="text" placeholder="Project name *" value={pName} onChange={(ev) => setPName(ev.target.value)} />
-                <input type="text" placeholder="Category (e.g. Current Projects)" value={pCat} onChange={(ev) => setPCat(ev.target.value)} />
+                <div className="row2">
+                  <input type="text" placeholder="Category (e.g. Current Projects)" value={pCat} onChange={(ev) => setPCat(ev.target.value)} />
+                  <select value={pManager} onChange={(ev) => setPManager(ev.target.value ? Number(ev.target.value) : '')} title="The manager of this project — they'll see everyone assigned to it">
+                    <option value="">Project manager (login)…</option>
+                    {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                  </select>
+                </div>
                 <button className="btn primary" disabled={busy || !pName.trim()}
                   onClick={() => run(async () => {
-                    await p.onAddProject({ job_number: pJob.trim() || undefined, name: pName.trim(), pm: pPm.trim() || undefined, category: pCat.trim() || undefined });
-                    setPJob(''); setPName(''); setPPm('');
+                    await p.onAddProject({ job_number: pJob.trim() || undefined, name: pName.trim(), pm: pPm.trim() || undefined, category: pCat.trim() || undefined, manager_id: pManager || null });
+                    setPJob(''); setPName(''); setPPm(''); setPManager('');
                   })}>
                   Add project
                 </button>
@@ -242,17 +272,41 @@ export function ManageModal(p: Props) {
 
           {tab === 'users' && p.isAdmin && (
             <>
-              <div className="hint">Add logins and set roles. Admin/PM can edit; viewers are read-only. Use “Reset password” to change someone’s password (including admin).</div>
+              <div className="hint">Set each person's access level, link them to their resource record, and choose which team(s) they can see.
+                Leadership sees everyone; managers &amp; supervisors see their team(s); everyone also sees anyone on a project they manage.</div>
               <div className="manage-list">
                 {users.map((u) => (
-                  <div className="manage-row" key={u.id}>
-                    <span className="grow">{u.name}{u.email === p.currentEmail ? <span className="muted"> (you)</span> : null}<br />
-                      <span className="muted">{u.email}</span></span>
-                    <select value={u.role} disabled={busy}
-                      onChange={(ev) => run(async () => { await api.updateUser(u.id, { role: ev.target.value }); loadUsers(); p.flash('Role updated'); })}>
-                      <option value="admin">admin</option>
-                      <option value="pm">pm</option>
-                      <option value="viewer">viewer</option>
+                  <div className="manage-row user-row" key={u.id}>
+                    <span className="grow">
+                      <span className="nm-line">{u.name}{u.email === p.currentEmail ? <span className="muted"> (you)</span> : null}</span>
+                      <span className="muted">{u.email}</span>
+                      <span className="user-access">
+                        <select className="link-edit" value={u.engineer_id ?? ''} disabled={busy} title="Link this login to their resource record (drives 'see my own')"
+                          onChange={(ev) => run(async () => { await api.updateUser(u.id, { engineer_id: ev.target.value ? Number(ev.target.value) : null }); loadUsers(); p.flash('Linked resource updated'); })}>
+                          <option value="">— link to resource —</option>
+                          {p.engineers.filter((e) => e.active).slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+                        </select>
+                        {u.role !== 'leadership' && (
+                          <details className="teams-pick">
+                            <summary title="Extra teams this user can see (their own team is always included)">Teams{u.teams && u.teams.length ? ` (${u.teams.length})` : ''}</summary>
+                            <div className="teams-box">
+                              {departments.map((d) => {
+                                const on = (u.teams || []).includes(d);
+                                return (
+                                  <label key={d} className="check">
+                                    <input type="checkbox" checked={on} disabled={busy}
+                                      onChange={() => { const next = on ? (u.teams || []).filter((t) => t !== d) : [...(u.teams || []), d]; run(async () => { await api.updateUser(u.id, { teams: next }); loadUsers(); }); }} /> {d}
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          </details>
+                        )}
+                      </span>
+                    </span>
+                    <select value={u.role} disabled={busy} title={ROLE_HELP[u.role as Role4]}
+                      onChange={(ev) => run(async () => { await api.updateUser(u.id, { role: ev.target.value }); loadUsers(); p.flash('Access level updated'); })}>
+                      {ROLE4.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                     </select>
                     <button className="btn ghost" disabled={busy}
                       onClick={() => {
@@ -272,17 +326,22 @@ export function ManageModal(p: Props) {
                 </div>
                 <div className="row2">
                   <input type="text" placeholder="Password *" value={uPass} onChange={(e) => setUPass(e.target.value)} />
-                  <select value={uRole} onChange={(e) => setURole(e.target.value)}>
-                    <option value="viewer">viewer (read-only)</option>
-                    <option value="pm">pm (can edit)</option>
-                    <option value="admin">admin</option>
+                  <select value={uRole} onChange={(e) => setURole(e.target.value as Role4)} title={ROLE_HELP[uRole]}>
+                    {ROLE4.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                   </select>
+                </div>
+                <div className="row2">
+                  <select value={uEngId} onChange={(e) => setUEngId(e.target.value ? Number(e.target.value) : '')}>
+                    <option value="">Link to resource (optional)…</option>
+                    {p.engineers.filter((e) => e.active).slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
+                  </select>
+                  <span className="muted" style={{ fontSize: 12, alignSelf: 'center' }}>{ROLE_HELP[uRole]}</span>
                 </div>
                 <button className="btn primary" disabled={busy || !uName.trim() || !uEmail.trim() || !uPass.trim()}
                   onClick={() => run(async () => {
                     try {
-                      await api.createUser({ name: uName.trim(), email: uEmail.trim(), password: uPass, role: uRole });
-                      setUName(''); setUEmail(''); setUPass(''); setURole('viewer'); loadUsers(); p.flash('User added');
+                      await api.createUser({ name: uName.trim(), email: uEmail.trim(), password: uPass, role: uRole, engineer_id: uEngId || null });
+                      setUName(''); setUEmail(''); setUPass(''); setURole('employee'); setUEngId(''); loadUsers(); p.flash('User added');
                     } catch (e) { p.flash((e as Error).message, true); }
                   })}>
                   Add user
@@ -292,15 +351,17 @@ export function ManageModal(p: Props) {
           )}
         </div>
         <div className="foot">
-          <button className="btn left" onClick={async () => {
-            try {
-              const blob = await api.exportWorkbook();
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement('a');
-              a.href = url; a.download = `OFI Resourcing ${new Date().toISOString().slice(0, 10)}.xlsx`;
-              a.click(); URL.revokeObjectURL(url);
-            } catch (e) { p.flash((e as Error).message, true); }
-          }}>⤓ Export Excel</button>
+          {p.isAdmin && (
+            <button className="btn left" onClick={async () => {
+              try {
+                const blob = await api.exportWorkbook();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url; a.download = `OFI Resourcing ${new Date().toISOString().slice(0, 10)}.xlsx`;
+                a.click(); URL.revokeObjectURL(url);
+              } catch (e) { p.flash((e as Error).message, true); }
+            }}>⤓ Export Excel</button>
+          )}
           {p.isAdmin && (
             <label className="check" style={{ marginRight: 4 }} title="Also restore each resource's department/working-days/role, project colours, and the roles list from the file">
               <input type="checkbox" checked={importDetails} onChange={(e) => setImportDetails(e.target.checked)} /> incl. resource/project/role detail
@@ -328,8 +389,21 @@ export function ManageModal(p: Props) {
       {editProject && (
         <ProjectModal
           value={editProject}
+          managers={managers}
+          roles={p.roles}
+          canSeeRates={p.canEdit}
           onClose={() => setEditProject(null)}
           onSave={(id, patch) => p.onUpdateProject(id, patch)}
+        />
+      )}
+
+      {rosterProject && (
+        <RosterModal
+          project={rosterProject}
+          roles={p.roles}
+          flash={p.flash}
+          onApplied={() => p.onReload()}
+          onClose={() => setRosterProject(null)}
         />
       )}
 

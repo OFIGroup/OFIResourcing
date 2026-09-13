@@ -1,12 +1,13 @@
 import { Router } from 'express';
 import { db } from '../lib/db.js';
-import { requireEditor } from '../lib/auth.js';
+import { requireAuth, requireEditor } from '../lib/auth.js';
+import { visibleEngineerIds } from '../lib/visibility.js';
 
 export const leaveRouter = Router();
 
 const SELECT = `SELECT l.*, e.name AS engineer_name FROM leave l LEFT JOIN engineers e ON e.id = l.engineer_id`;
 
-leaveRouter.get('/', (req, res) => {
+leaveRouter.get('/', requireAuth, (req, res) => {
   const { from, to } = req.query;
   let sql = SELECT;
   const params = [];
@@ -15,7 +16,9 @@ leaveRouter.get('/', (req, res) => {
     params.push(to, from);
   }
   sql += ' ORDER BY l.start_date';
-  res.json(db.prepare(sql).all(...params));
+  const rows = db.prepare(sql).all(...params);
+  const vis = visibleEngineerIds(req.user);
+  res.json(vis === null ? rows : rows.filter((l) => vis.has(l.engineer_id)));
 });
 
 leaveRouter.post('/', requireEditor, (req, res) => {

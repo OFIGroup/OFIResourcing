@@ -159,6 +159,75 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .manage-row .role-line .role-edit { flex: 1; min-width: 0; }
 .manage-row .role-line .dept-edit { width: 130px; }
 .manage-row .role-line .email-edit { width: 210px; padding: 3px 6px; font-size: 11px; }
+/* user access controls (Users tab) */
+.manage-row.user-row { align-items: flex-start; }
+.user-access { display: flex; gap: 8px; align-items: center; margin-top: 4px; flex-wrap: wrap; }
+.user-access .link-edit { max-width: 220px; }
+.teams-pick > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--ofi-blue); list-style: none; }
+.teams-pick > summary::-webkit-details-marker { display: none; }
+.teams-box { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: #f7f9fc; }
+.teams-box .check { font-size: 12px; }
+/* cost rate + reports-to on a resource row (leadership only) */
+.manage-row .cost-line { margin-top: 3px; }
+.manage-row .cost-line .rate-edit { width: 110px; padding: 3px 6px; font-size: 12px; }
+.manage-row .cost-line .mgr-edit { flex: 1; min-width: 0; max-width: 240px; }
+/* project charge-out rate grid (ProjectModal) */
+.rates-field .rate-grid { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 6px; padding: 8px; background: #f7f9fc; }
+.rate-row { display: flex; align-items: center; gap: 8px; }
+.rate-row .rate-role { flex: 1; font-size: 13px; }
+.rate-row input { width: 110px; padding: 3px 6px; }
+/* Costs view */
+.costs-view { padding: 14px 18px; }
+.costs-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; }
+.costs-head .spacer { flex: 1; }
+.costs-scroll { overflow-x: auto; }
+.costs-table { border-collapse: collapse; width: 100%; max-width: 900px; font-size: 13px; }
+.costs-table th, .costs-table td { padding: 6px 12px; border-bottom: 1px solid var(--line); text-align: left; }
+.costs-table th.num, .costs-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.costs-table thead th { color: var(--muted); font-weight: 600; border-bottom: 2px solid var(--line-strong); }
+.costs-table tfoot td { font-weight: 700; border-top: 2px solid var(--line-strong); border-bottom: none; }
+.costs-table .pos { color: #2f7d3a; }
+.costs-table .neg { color: var(--over, #c0392b); }
+/* Roster modal */
+.roster-pattern { padding: 10px 12px; margin: 8px 0; border: 1px solid var(--line-strong); border-radius: 8px; background: #f7f9fc; }
+.roster-pattern .rp-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 8px; }
+.roster-pattern label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.roster-pattern input[type=number] { width: 56px; padding: 3px 6px; }
+.roster-grid { border-collapse: collapse; margin: 4px 0 10px; }
+.roster-grid th { font-size: 11px; font-weight: 600; color: var(--muted); padding: 2px 6px; text-align: center; }
+.roster-grid th.wk { text-align: right; padding-right: 8px; }
+.roster-grid td { padding: 2px; }
+.day-cell { width: 34px; height: 26px; border: 1px solid var(--line-strong); border-radius: 5px; background: #fff; color: var(--ofi-blue); font-size: 12px; cursor: pointer; line-height: 1; }
+.day-cell.on { background: var(--ofi-blue); border-color: var(--ofi-blue); color: #fff; }
+.day-cell:disabled { cursor: default; opacity: .7; }
+/* Job margin forecast report */
+.forecast-report .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.forecast-report .nowrap { white-space: nowrap; }
+.forecast-report .pos { color: #2f7d3a; }
+.forecast-report .neg { color: #c0392b; }
+.fc-summary { border-collapse: collapse; width: 100%; font-size: 12px; margin-bottom: 18px; }
+.fc-summary th, .fc-summary td { padding: 5px 10px; border-bottom: 1px solid #e6e9ee; text-align: left; }
+.fc-summary thead th { color: #667; font-weight: 600; border-bottom: 2px solid #cfd6df; }
+.fc-summary thead th.num { text-align: right; }
+.fc-summary tfoot td { font-weight: 700; border-top: 2px solid #cfd6df; border-bottom: none; }
+.fc-bkh { font-size: 15px; margin: 6px 0 10px; }
+.fc-people { border-collapse: collapse; width: 100%; table-layout: fixed; font-size: 12px; }
+.fc-people th, .fc-people td { padding: 3px 10px; border-bottom: 1px solid #eef1f5; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.fc-people thead th { color: #889; font-weight: 600; font-size: 11px; }
+.fc-people th.num, .fc-people td.num { text-align: right; }
+.fc-people tbody.fc-job { break-inside: avoid; page-break-inside: avoid; }
+.fc-job-row td { padding: 8px 0 0; border-bottom: none; } /* wrapper cell for the job banner */
+.fc-job-head { display: flex; gap: 12px; align-items: baseline; padding: 4px 8px; background: #f2f5f9; border-radius: 5px; font-size: 13px; }
+.fc-job-head .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc-job-sum { font-size: 12px; color: #445; white-space: nowrap; }
+.roster-members { margin-top: 6px; }
+.roster-members .rm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.rm-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.rm-row .rm-name { min-width: 130px; font-weight: 500; }
+.rm-row .rm-f { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
+.rm-row .rm-f input[type=number] { width: 52px; padding: 2px 5px; }
+.rm-row .rm-f input[type=date] { padding: 2px 5px; font-size: 12px; }
+.rm-row .rm-role { max-width: 150px; }
 .ord-btns { display: inline-flex; flex-direction: column; gap: 1px; flex: none; }
 .ord-btns .ord { width: 20px; height: 13px; line-height: 9px; font-size: 8px; padding: 0; border: 1px solid var(--line-strong); background: #fff; border-radius: 3px; cursor: pointer; color: var(--muted); }
 .ord-btns .ord:hover:not(:disabled) { background: var(--ofi-blue); color: #fff; border-color: var(--ofi-blue); }

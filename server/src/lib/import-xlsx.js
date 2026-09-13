@@ -163,6 +163,7 @@ export function parseExtras(filePath) {
   return {
     leave: read('Leave'), unavailability: read('Unavailability'), requirements: read('Requirements'),
     resources: read('Resources'), projects: read('Projects'), roles: read('Roles'), delays: read('Delays'),
+    projectRates: read('Project Rates'), rosters: read('Rosters'), rosterMembers: read('Roster Members'),
   };
 }
 
@@ -316,8 +317,9 @@ export function importResourcing(filePath, opts = {}) {
 
     // ---- full-detail sheets (Resources / Projects / Roles) — restore complete attributes ----
     if (details && extras.resources) {
-      const upd = db.prepare(`UPDATE engineers SET email=?, role_title=?, department=?, capacity=?, is_external=?, active=?, work_days=?, color=? WHERE id=?`);
+      const upd = db.prepare(`UPDATE engineers SET email=?, role_title=?, department=?, capacity=?, is_external=?, active=?, work_days=?, color=?, cost_rate=? WHERE id=?`);
       const yes = (v) => /^(y|yes|true|1)$/i.test(String(v ?? '').trim());
+      const reportsTo = []; // {eid, managerName} — resolved in a second pass once all ids exist
       for (const r of extras.resources) {
         const name = (rowGet(r, ['name', 'employee name', 'engineer']) || '').toString().trim();
         const eid = ensureEng(name);
@@ -325,6 +327,7 @@ export function importResourcing(filePath, opts = {}) {
         const wdRaw = (rowGet(r, ['working days', 'work days', 'workdays']) || '').toString().trim();
         const wd = /^[1-7](\s*,\s*[1-7])*$/.test(wdRaw) ? wdRaw.replace(/\s+/g, '') : '1,2,3,4,5';
         const capRaw = rowGet(r, ['capacity', 'fte']);
+        const costRaw = rowGet(r, ['cost rate ($/day)', 'cost rate', 'cost', 'cost/day']);
         upd.run(
           rowGet(r, ['email']) || null,
           rowGet(r, ['role / discipline', 'role', 'discipline', 'role / title', 'role title']) || null,
@@ -334,9 +337,66 @@ export function importResourcing(filePath, opts = {}) {
           rowGet(r, ['active']) == null ? 1 : (yes(rowGet(r, ['active'])) ? 1 : 0),
           wd,
           rowGet(r, ['colour', 'color']) || null,
+          costRaw != null && Number.isFinite(Number(costRaw)) ? Number(costRaw) : 0,
           eid,
         );
+        const mgr = (rowGet(r, ['reports to', 'manager']) || '').toString().trim();
+        if (mgr) reportsTo.push({ eid, managerName: mgr });
         counts.resourcesDetailed++;
+      }
+      // second pass: set reporting lines now that every resource has an id
+      const setMgr = db.prepare('UPDATE engineers SET manager_id=? WHERE id=?');
+      for (const { eid, managerName } of reportsTo) {
+        const mid = engId.get(managerName);
+        if (mid && mid !== eid) setMgr.run(mid, eid);
+      }
+    }
+    if (details && extras.projectRates) {
+      db.exec('DELETE FROM project_rates');
+      const ins = db.prepare('INSERT OR REPLACE INTO project_rates(project_id, role, rate) VALUES(?,?,?)');
+      for (const r of extras.projectRates) {
+        const job = rowGet(r, ['job number', 'job']);
+        const pname = rowGet(r, ['project', 'project name']);
+        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        if (!pid) continue;
+        let role = (rowGet(r, ['role']) || '').toString().trim();
+        if (role.toLowerCase() === '(default)') role = '';
+        const rate = Number(rowGet(r, ['rate ($/day)', 'rate'])) || 0;
+        if (rate > 0) { ins.run(pid, role, rate); counts.projectRates = (counts.projectRates || 0) + 1; }
+      }
+    }
+    if (details && extras.rosters) {
+      db.exec('DELETE FROM rosters'); // cascades roster_members
+      const insR = db.prepare('INSERT INTO rosters(project_id, cycle_weeks, on_days, anchor_date) VALUES(?,?,?,?)');
+      const rosterIdByProj = new Map();
+      for (const r of extras.rosters) {
+        const job = rowGet(r, ['job number', 'job']);
+        const pname = rowGet(r, ['project', 'project name']);
+        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const anchor = toISO(rowGet(r, ['anchor date', 'anchor']));
+        const cycleWeeks = Math.max(1, Math.trunc(Number(rowGet(r, ['cycle weeks', 'cycle_weeks']))) || 0);
+        let onDays = (rowGet(r, ['on days', 'on_days']) || '').toString().replace(/[^01]/g, '');
+        if (!pid || !anchor || !onDays.includes('1') || rosterIdByProj.has(pid)) continue;
+        const need = cycleWeeks * 7;
+        onDays = onDays.length < need ? onDays.padEnd(need, '0') : onDays.slice(0, need);
+        const info = insR.run(pid, cycleWeeks, onDays, anchor);
+        rosterIdByProj.set(pid, info.lastInsertRowid);
+        counts.rosters = (counts.rosters || 0) + 1;
+      }
+      if (extras.rosterMembers) {
+        const insM = db.prepare('INSERT OR IGNORE INTO roster_members(roster_id, engineer_id, offset_weeks, start_date, end_date, percent, role) VALUES(?,?,?,?,?,?,?)');
+        for (const m of extras.rosterMembers) {
+          const job = rowGet(m, ['job number', 'job']);
+          const pname = rowGet(m, ['project', 'project name']);
+          const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+          const rid = pid && rosterIdByProj.get(pid);
+          const eid = ensureEng((rowGet(m, ['resource', 'name', 'employee name', 'engineer']) || '').toString().trim());
+          if (!rid || !eid) continue;
+          insM.run(rid, eid, Math.trunc(Number(rowGet(m, ['offset weeks', 'offset_weeks', 'offset']))) || 0,
+            toISO(rowGet(m, ['from', 'start date', 'start'])), toISO(rowGet(m, ['to', 'end date', 'end'])),
+            pctVal(rowGet(m, ['percent', '%', 'allocation %'])), rowGet(m, ['role']) || null);
+          counts.rosterMembers = (counts.rosterMembers || 0) + 1;
+        }
       }
     }
     if (details && extras.projects) {

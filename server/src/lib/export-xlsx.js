@@ -130,8 +130,9 @@ export function buildWorkbook() {
 
   // ---- Resources (full per-person detail, for a complete backup/restore) ----
   const eng = db.prepare('SELECT * FROM engineers ORDER BY sort_order, name').all();
-  const engRows = [['Name', 'Email', 'Role / Discipline', 'Department', 'Capacity', 'Working Days', 'External', 'Active', 'Colour']];
-  for (const e of eng) engRows.push([e.name, e.email, e.role_title, e.department || 'Engineering', e.capacity ?? 1, e.work_days || '1,2,3,4,5', e.is_external ? 'Yes' : 'No', e.active ? 'Yes' : 'No', e.color]);
+  const engName = new Map(eng.map((e) => [e.id, e.name]));
+  const engRows = [['Name', 'Email', 'Role / Discipline', 'Department', 'Capacity', 'Working Days', 'External', 'Active', 'Colour', 'Cost Rate ($/day)', 'Reports To']];
+  for (const e of eng) engRows.push([e.name, e.email, e.role_title, e.department || 'Engineering', e.capacity ?? 1, e.work_days || '1,2,3,4,5', e.is_external ? 'Yes' : 'No', e.active ? 'Yes' : 'No', e.color, e.cost_rate || 0, e.manager_id ? (engName.get(e.manager_id) || null) : null]);
   appendSheet(wb, 'Resources', engRows, [], []);
 
   // ---- Projects (full detail incl. colour/category/deadline) ----
@@ -144,6 +145,26 @@ export function buildWorkbook() {
   const roleRows = [['Role', 'Order']];
   for (const r of roles) roleRows.push([r.name, r.sort_order]);
   appendSheet(wb, 'Roles', roleRows, [], []);
+
+  // ---- Project Rates (charge-out $/day per role; role blank = project default) ----
+  const rateRows = [['Job Number', 'Project', 'Role', 'Rate ($/day)']];
+  for (const r of db.prepare('SELECT pr.*, p.job_number, p.name AS project_name FROM project_rates pr LEFT JOIN projects p ON p.id = pr.project_id ORDER BY p.job_number, pr.role').all())
+    rateRows.push([r.job_number, r.project_name, r.role || '(default)', r.rate]);
+  appendSheet(wb, 'Project Rates', rateRows, [], []);
+
+  // ---- Rosters (rotation pattern per project) + their members, so they survive a backup/restore ----
+  const rosterRows = [['Job Number', 'Project', 'Cycle Weeks', 'On Days', 'Anchor Date']];
+  for (const r of db.prepare('SELECT r.*, p.job_number, p.name AS project_name FROM rosters r LEFT JOIN projects p ON p.id=r.project_id ORDER BY p.job_number').all())
+    rosterRows.push([r.job_number, r.project_name, r.cycle_weeks, r.on_days, serial(r.anchor_date)]);
+  appendSheet(wb, 'Rosters', rosterRows, [4], []);
+
+  const rmRows = [['Job Number', 'Project', 'Resource', 'Offset Weeks', 'From', 'To', 'Percent', 'Role']];
+  for (const m of db.prepare(`SELECT m.*, e.name AS engineer_name, p.job_number, p.name AS project_name
+                              FROM roster_members m LEFT JOIN rosters r ON r.id=m.roster_id
+                              LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN engineers e ON e.id=m.engineer_id
+                              ORDER BY p.job_number, e.name`).all())
+    rmRows.push([m.job_number, m.project_name, m.engineer_name, m.offset_weeks, serial(m.start_date), serial(m.end_date), (m.percent ?? 100) / 100, m.role]);
+  appendSheet(wb, 'Roster Members', rmRows, [4, 5], [6]);
 
   // ---- Delays (recorded project delays/breaks, so they can still be resized/removed after a restore) ----
   const delays = db.prepare('SELECT d.*, p.job_number, p.name AS project_name FROM delays d LEFT JOIN projects p ON p.id = d.project_id ORDER BY d.project_id, d.from_date').all();

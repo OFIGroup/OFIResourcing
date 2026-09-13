@@ -71,7 +71,7 @@ function seedAdmin() {
   const email = (process.env.ADMIN_EMAIL || 'admin@ofigroup.com.au').toLowerCase();
   const password = process.env.ADMIN_PASSWORD || 'admin';
   db.prepare('INSERT INTO users(email, name, password_hash, role) VALUES(?,?,?,?)')
-    .run(email, 'Administrator', hashPassword(password), 'admin');
+    .run(email, 'Administrator', hashPassword(password), 'leadership');
   console.log(`Seeded admin user: ${email} / ${password}  (change this in settings)`);
 }
 

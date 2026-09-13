@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../lib/db.js';
-import { requireEditor } from '../lib/auth.js';
+import { requireAuth, requireEditor } from '../lib/auth.js';
+import { visibleEngineerIds } from '../lib/visibility.js';
 
 export const allocationsRouter = Router();
 
@@ -11,7 +12,7 @@ const SELECT = `
   LEFT JOIN projects  p ON p.id = a.project_id
 `;
 
-allocationsRouter.get('/', (req, res) => {
+allocationsRouter.get('/', requireAuth, (req, res) => {
   const { from, to } = req.query;
   let sql = SELECT;
   const params = [];
@@ -21,7 +22,9 @@ allocationsRouter.get('/', (req, res) => {
     params.push(to, from);
   }
   sql += ' ORDER BY a.engineer_id, a.start_date';
-  res.json(db.prepare(sql).all(...params));
+  const rows = db.prepare(sql).all(...params);
+  const vis = visibleEngineerIds(req.user);
+  res.json(vis === null ? rows : rows.filter((a) => vis.has(a.engineer_id)));
 });
 
 allocationsRouter.post('/', requireEditor, (req, res) => {

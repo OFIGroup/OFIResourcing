@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api, Allocation, Engineer, Leave, Project, Requirement, Role, Unavailability, setToken, User, getToken } from './lib/api';
+import { api, Allocation, Engineer, Leave, Project, Requirement, Role, Unavailability, setToken, User, getToken, canEditRole, ROLE_LABELS } from './lib/api';
 import { addDays, startOfWeek, todayISO } from './lib/dates';
 import { Login } from './components/Login';
 import { Timeline } from './components/Timeline';
@@ -11,9 +11,11 @@ import { UnavailabilityModal } from './components/UnavailabilityModal';
 import { Histogram } from './components/Histogram';
 import { GridView } from './components/GridView';
 import { PrintView } from './components/PrintView';
+import { CostsView } from './components/CostsView';
+import { ForecastReport } from './components/ForecastReport';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '1.0';
+export const APP_VERSION = '2.0';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -30,7 +32,8 @@ export function App() {
 }
 
 function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
-  const canEdit = user.role === 'admin' || user.role === 'pm';
+  const canEdit = canEditRole(user.role);
+  const isAdmin = user.role === 'leadership';
 
   const [zoom, setZoom] = useState<ZoomKey>('day');
   const [rangeStart, setRangeStart] = useState(() => startOfWeek(addDays(todayISO(), -7)));
@@ -42,7 +45,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [roleFilter, setRoleFilter] = useState<string | 'all'>('all');
   const [sortMode, setSortMode] = useState<'name' | 'allocDesc' | 'allocAsc'>('name');
 
-  const [view, setView] = useState<'timeline' | 'demand' | 'grid'>('timeline');
+  const [view, setView] = useState<'timeline' | 'demand' | 'grid' | 'costs'>('timeline');
   const [engineers, setEngineers] = useState<Engineer[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [allocations, setAllocations] = useState<Allocation[]>([]);
@@ -57,6 +60,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [editUnavail, setEditUnavail] = useState<Partial<Unavailability> | null>(null);
   const [manageOpen, setManageOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [forecastOpen, setForecastOpen] = useState(false);
 
   const cfg = ZOOMS[zoom];
   const rangeEnd = useMemo(() => addDays(rangeStart, cfg.days), [rangeStart, cfg.days]);
@@ -244,6 +248,14 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const archivedProjIds = useMemo(() => new Set(projects.filter((p) => p.archived).map((p) => p.id)), [projects]);
   const projectPm = useMemo(() => new Map(projects.map((p) => [p.id, p.pm || ''])), [projects]);
   const pms = useMemo(() => [...new Set(activeProjects.map((p) => p.pm).filter(Boolean) as string[])].sort(), [activeProjects]);
+  // Managers see all resources, but the PM filter defaults to their own name (once, if they are a PM) so
+  // they land on their own projects first — they can switch to 'All PMs' or another PM freely afterwards.
+  const didDefaultPm = useRef(false);
+  useEffect(() => {
+    if (didDefaultPm.current || user.role !== 'manager' || !pms.length) return;
+    if (pms.includes(user.name)) setPmFilter(user.name);
+    didDefaultPm.current = true;
+  }, [pms, user]);
   const departments = useMemo(() => [...new Set(engineers.map((e) => e.department || 'Engineering'))].sort(), [engineers]);
   // role/discipline options, ordered by the standard-role priority then alphabetically
   const resourceRoles = useMemo(() => {
@@ -286,14 +298,18 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
           <button className={view === 'timeline' ? 'active' : ''} onClick={() => setView('timeline')}>Timeline</button>
           <button className={view === 'demand' ? 'active' : ''} onClick={() => setView('demand')}>Project demand</button>
           <button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')}>Allocation grid</button>
+          {canEdit && <button className={view === 'costs' ? 'active' : ''} onClick={() => setView('costs')}>Costs</button>}
         </div>
         <div className="spacer" />
         <button className="btn" onClick={() => setPrintOpen(true)}>Fortnight PDF</button>
-        <span className="muted">{user.name} · {user.role}{!canEdit && ' (view only)'}</span>
+        {canEdit && <button className="btn" onClick={() => setForecastOpen(true)} title="Whole-of-job forecast margin ($), printable">Margin PDF</button>}
+        <span className="muted">{user.name} · {ROLE_LABELS[user.role] ?? user.role}{!canEdit && ' (view only)'}</span>
         <button className="btn ghost" onClick={onLogout}>Sign out</button>
       </div>
 
-      {view === 'grid' ? (
+      {view === 'costs' ? (
+        <CostsView from={rangeStart} to={rangeEnd} projects={projects} flash={flash} />
+      ) : view === 'grid' ? (
         <GridView
           projects={activeProjects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
           initialProjectId={projectFilter === 'all' ? null : projectFilter}
@@ -323,7 +339,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             onNewLeave={() => setEditLeave({ percent: 100, start_date: rangeStart, end_date: rangeStart, type: 'Annual Leave', approval_status: 'Approved' })}
             onNewUnavail={() => setEditUnavail({ percent: 100, start_date: todayISO(), end_date: todayISO(), type: 'Sick' })}
             onManage={() => setManageOpen(true)}
-            isAdmin={user.role === 'admin'}
+            isAdmin={isAdmin}
           />
 
           <Timeline
@@ -376,7 +392,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
       {manageOpen && (
         <ManageModal
           engineers={engineers} projects={projects} roles={roles}
-          isAdmin={user.role === 'admin'} currentEmail={user.email} flash={flash}
+          isAdmin={isAdmin} canEdit={canEdit} currentEmail={user.email} flash={flash}
           onClose={() => setManageOpen(false)}
           onAddEngineer={addEngineer} onDeleteEngineer={removeEngineer}
           onUpdateEngineer={updateEngineerFields}
@@ -385,6 +401,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
         />
       )}
       {printOpen && <PrintView engineers={engineers} projects={projects} onClose={() => setPrintOpen(false)} />}
+      {forecastOpen && <ForecastReport projects={projects} onClose={() => setForecastOpen(false)} />}
       {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}
     </div>
   );

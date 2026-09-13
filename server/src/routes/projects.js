@@ -1,27 +1,31 @@
 import { Router } from 'express';
 import { db } from '../lib/db.js';
 import { requireAuth, requireEditor } from '../lib/auth.js';
+import { visibleProjectIds } from '../lib/visibility.js';
+import { applyRoster, populateMembers } from '../lib/roster.js';
 
 export const projectsRouter = Router();
 
-projectsRouter.get('/', (_req, res) => {
-  res.json(db.prepare('SELECT * FROM projects ORDER BY category, sort_order, name').all());
+projectsRouter.get('/', requireAuth, (req, res) => {
+  const rows = db.prepare('SELECT * FROM projects ORDER BY category, sort_order, name').all();
+  const vis = visibleProjectIds(req.user); // employees → only projects they're allocated to
+  res.json(vis === null ? rows : rows.filter((p) => vis.has(p.id)));
 });
 
 projectsRouter.post('/', requireEditor, (req, res) => {
-  const { job_number, name, pm, site, category, status, hard_deadline, color } = req.body || {};
+  const { job_number, name, pm, site, category, status, hard_deadline, color, manager_id } = req.body || {};
   if (!name) return res.status(400).json({ error: 'name required' });
   const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM projects').get().m;
   const info = db
-    .prepare(`INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order)
-              VALUES(?,?,?,?,?,?,?,?,?)`)
+    .prepare(`INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order, manager_id)
+              VALUES(?,?,?,?,?,?,?,?,?,?)`)
     .run(job_number || null, name, pm || null, site || null, category || null, status || null,
-         hard_deadline || null, color || '#59a14f', maxOrder + 1);
+         hard_deadline || null, color || '#59a14f', maxOrder + 1, manager_id || null);
   res.json(db.prepare('SELECT * FROM projects WHERE id = ?').get(info.lastInsertRowid));
 });
 
 projectsRouter.patch('/:id', requireEditor, (req, res) => {
-  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived'];
+  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived', 'manager_id'];
   const sets = [];
   const vals = [];
   for (const f of fields) {
@@ -101,6 +105,108 @@ projectsRouter.post('/:id/delay', requireEditor, (req, res) => {
 // List the delays recorded on a project.
 projectsRouter.get('/:id/delays', requireAuth, (req, res) => {
   res.json(db.prepare('SELECT * FROM delays WHERE project_id=? ORDER BY from_date').all(Number(req.params.id)));
+});
+
+// Charge-out rates per role for a project (leadership & managers only — requireEditor covers exactly those).
+projectsRouter.get('/:id/rates', requireEditor, (req, res) => {
+  res.json(db.prepare('SELECT role, rate FROM project_rates WHERE project_id=? ORDER BY role').all(Number(req.params.id)));
+});
+
+// Replace a project's charge-out rates. Body: { rates: [{ role, rate }] } — role '' is the default rate.
+projectsRouter.put('/:id/rates', requireEditor, (req, res) => {
+  const id = Number(req.params.id);
+  const rates = Array.isArray(req.body?.rates) ? req.body.rates : [];
+  db.transaction(() => {
+    db.prepare('DELETE FROM project_rates WHERE project_id=?').run(id);
+    const ins = db.prepare('INSERT OR REPLACE INTO project_rates(project_id, role, rate) VALUES(?,?,?)');
+    for (const r of rates) {
+      const role = (r.role || '').toString();
+      const rate = Number(r.rate) || 0;
+      if (rate > 0) ins.run(id, role, rate); // only store non-zero rates
+    }
+  })();
+  res.json({ ok: true });
+});
+
+// ---- Rosters (rotation: work N weeks on / M weeks off) --------------------------------------------
+const isMondayISO = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
+
+// Get a project's roster + members (with engineer names).
+projectsRouter.get('/:id/roster', requireEditor, (req, res) => {
+  const id = Number(req.params.id);
+  const roster = db.prepare('SELECT * FROM rosters WHERE project_id=?').get(id) || null;
+  const members = roster
+    ? db.prepare(`SELECT m.*, e.name AS engineer_name FROM roster_members m LEFT JOIN engineers e ON e.id=m.engineer_id
+                  WHERE m.roster_id=? ORDER BY e.name`).all(roster.id)
+    : [];
+  res.json({ roster, members });
+});
+
+// Create / update the pattern. Body: { cycle_weeks, on_days, anchor_date }.
+// on_days = Mon-anchored bitmask ('1'=worked) of length cycle_weeks*7. (Legacy { on_weeks, off_weeks } is
+// accepted and converted to a mask for back-compat.)
+projectsRouter.put('/:id/roster', requireEditor, (req, res) => {
+  const id = Number(req.params.id);
+  const b = req.body || {};
+  if (!isMondayISO(b.anchor_date)) return res.status(400).json({ error: 'anchor_date (YYYY-MM-DD) required' });
+  let cycleWeeks = Math.max(1, Math.trunc(Number(b.cycle_weeks)) || 0);
+  let onDays = typeof b.on_days === 'string' ? b.on_days.replace(/[^01]/g, '') : null;
+  if (!onDays && b.on_weeks != null) { // convert legacy on/off weeks → a full-day mask
+    const on = Math.max(0, Math.trunc(Number(b.on_weeks)) || 0), off = Math.max(0, Math.trunc(Number(b.off_weeks)) || 0);
+    cycleWeeks = Math.max(1, on + off);
+    onDays = '1'.repeat(on * 7) + '0'.repeat(off * 7);
+  }
+  if (!onDays) return res.status(400).json({ error: 'on_days (or on_weeks) required' });
+  const need = cycleWeeks * 7; // normalise mask length to the cycle
+  onDays = onDays.length < need ? onDays.padEnd(need, '0') : onDays.slice(0, need);
+  if (!onDays.includes('1')) return res.status(400).json({ error: 'select at least one working day in the cycle' });
+  const existing = db.prepare('SELECT id FROM rosters WHERE project_id=?').get(id);
+  if (existing) db.prepare('UPDATE rosters SET cycle_weeks=?, on_days=?, anchor_date=? WHERE id=?').run(cycleWeeks, onDays, b.anchor_date, existing.id);
+  else db.prepare('INSERT INTO rosters(project_id, cycle_weeks, on_days, anchor_date) VALUES(?,?,?,?)').run(id, cycleWeeks, onDays, b.anchor_date);
+  res.json(db.prepare('SELECT * FROM rosters WHERE project_id=?').get(id));
+});
+
+// Clear the roster definition (allocations are left as they are).
+projectsRouter.delete('/:id/roster', requireEditor, (req, res) => {
+  db.prepare('DELETE FROM rosters WHERE project_id=?').run(Number(req.params.id));
+  res.json({ ok: true });
+});
+
+// Add members from the project's current allocations (keeps existing members' edits).
+projectsRouter.post('/:id/roster/populate', requireEditor, (req, res) => {
+  const id = Number(req.params.id);
+  const roster = db.prepare('SELECT * FROM rosters WHERE project_id=?').get(id);
+  if (!roster) return res.status(400).json({ error: 'Set the roster pattern first' });
+  const added = populateMembers(roster.id, id);
+  const members = db.prepare(`SELECT m.*, e.name AS engineer_name FROM roster_members m LEFT JOIN engineers e ON e.id=m.engineer_id WHERE m.roster_id=? ORDER BY e.name`).all(roster.id);
+  res.json({ added, members });
+});
+
+// Update one member's offset / span / percent / role.
+projectsRouter.patch('/:id/roster/members/:mid', requireEditor, (req, res) => {
+  const fields = ['offset_weeks', 'start_date', 'end_date', 'percent', 'role'];
+  const sets = [], vals = [];
+  for (const f of fields) if (f in (req.body || {})) {
+    let v = req.body[f];
+    if (f === 'offset_weeks') v = Math.trunc(Number(v)) || 0;
+    else if (f === 'percent') v = Math.max(0, Math.trunc(Number(v)) || 0);
+    else if (f === 'role') v = v || null;
+    sets.push(`${f} = ?`); vals.push(v);
+  }
+  if (!sets.length) return res.status(400).json({ error: 'nothing to update' });
+  vals.push(Number(req.params.mid));
+  db.prepare(`UPDATE roster_members SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  res.json({ ok: true });
+});
+
+projectsRouter.delete('/:id/roster/members/:mid', requireEditor, (req, res) => {
+  db.prepare('DELETE FROM roster_members WHERE id=?').run(Number(req.params.mid));
+  res.json({ ok: true });
+});
+
+// Apply the roster to the allocations (rewrites each member's on-project bars into on-week blocks).
+projectsRouter.post('/:id/roster/apply', requireEditor, (req, res) => {
+  res.json(applyRoster(Number(req.params.id)));
 });
 
 // Resize a delay to `days` (applies the difference, extending or pulling work in).

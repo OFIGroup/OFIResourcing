@@ -130,6 +130,44 @@ export function initSchema() {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    -- teams (departments) a user is allowed to see / oversee, beyond their own team
+    CREATE TABLE IF NOT EXISTS user_teams (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      team    TEXT NOT NULL,
+      PRIMARY KEY (user_id, team)
+    );
+
+    -- charge-out (billing) rate per role, per project ($/day). role '' = the project default rate.
+    CREATE TABLE IF NOT EXISTS project_rates (
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      role       TEXT NOT NULL DEFAULT '',
+      rate       REAL NOT NULL DEFAULT 0,
+      PRIMARY KEY (project_id, role)
+    );
+
+    -- a project's rotation roster: work on_weeks then off_weeks (R&R), phased from anchor_date (a Monday).
+    CREATE TABLE IF NOT EXISTS rosters (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id  INTEGER NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
+      on_weeks    INTEGER NOT NULL DEFAULT 2,
+      off_weeks   INTEGER NOT NULL DEFAULT 1,
+      anchor_date TEXT NOT NULL,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    -- per-person participation in a roster, with their own cycle offset / span / percent / role.
+    CREATE TABLE IF NOT EXISTS roster_members (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      roster_id    INTEGER NOT NULL REFERENCES rosters(id) ON DELETE CASCADE,
+      engineer_id  INTEGER NOT NULL REFERENCES engineers(id) ON DELETE CASCADE,
+      offset_weeks INTEGER NOT NULL DEFAULT 0,
+      start_date   TEXT,
+      end_date     TEXT,
+      percent      INTEGER NOT NULL DEFAULT 100,
+      role         TEXT,
+      UNIQUE (roster_id, engineer_id)
+    );
+
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
   `);
 
@@ -138,6 +176,21 @@ export function initSchema() {
   ensureColumn('engineers', 'department', "department TEXT NOT NULL DEFAULT 'Engineering'");
   ensureColumn('allocations', 'role', 'role TEXT');
   ensureColumn('projects', 'archived', 'archived INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('users', 'engineer_id', 'engineer_id INTEGER REFERENCES engineers(id)'); // link a login to their resource record
+  ensureColumn('projects', 'manager_id', 'manager_id INTEGER REFERENCES users(id)');    // the user who manages the project
+  ensureColumn('engineers', 'cost_rate', 'cost_rate REAL NOT NULL DEFAULT 0');          // internal cost ($/day)
+  ensureColumn('engineers', 'manager_id', 'manager_id INTEGER REFERENCES engineers(id)'); // reports-to (drives direct-report cost visibility)
+  // Roster cycle as a selectable day grid: cycle_weeks rows × 7 days, on_days a Mon-anchored bitmask
+  // ('1' = worked). Default = 2 weeks on / 1 off, all 7 days. (Supersedes the on_weeks/off_weeks columns.)
+  ensureColumn('rosters', 'cycle_weeks', 'cycle_weeks INTEGER NOT NULL DEFAULT 3');
+  ensureColumn('rosters', 'on_days', "on_days TEXT NOT NULL DEFAULT '111111111111110000000'");
+
+  // Relabel legacy access levels onto the four-level model (idempotent — no-op once migrated).
+  db.exec(`
+    UPDATE users SET role='leadership' WHERE role='admin';
+    UPDATE users SET role='manager'    WHERE role='pm';
+    UPDATE users SET role='employee'   WHERE role='viewer';
+  `);
 }
 
 function ensureColumn(table, col, ddl) {

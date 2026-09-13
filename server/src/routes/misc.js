@@ -4,18 +4,32 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeUtilisation } from '../lib/utilisation.js';
+import { computeCosting, computeJobForecast } from '../lib/costing.js';
 import { importResourcing } from '../lib/import-xlsx.js';
 import { buildWorkbook } from '../lib/export-xlsx.js';
-import { requireAdmin, requireAuth } from '../lib/auth.js';
+import { requireAdmin, requireAuth, requireEditor } from '../lib/auth.js';
+import { visibleEngineerIds } from '../lib/visibility.js';
 import { db } from '../lib/db.js';
 
 export const miscRouter = Router();
 const upload = multer({ dest: os.tmpdir() });
 
-miscRouter.get('/utilisation', (req, res) => {
+miscRouter.get('/utilisation', requireAuth, (req, res) => {
   const { from, to, weekends } = req.query;
   if (!from || !to) return res.status(400).json({ error: 'from and to required (YYYY-MM-DD)' });
-  res.json(computeUtilisation(from, to, { includeWeekends: weekends === '1' }));
+  res.json(computeUtilisation(from, to, { includeWeekends: weekends === '1', visibleIds: visibleEngineerIds(req.user) }));
+});
+
+// Forecast cost / charge-out / margin per project for a window (leadership & managers only).
+miscRouter.get('/costing', requireEditor, (req, res) => {
+  const { from, to } = req.query;
+  if (!from || !to) return res.status(400).json({ error: 'from and to required (YYYY-MM-DD)' });
+  res.json(computeCosting(from, to, req.user));
+});
+
+// Whole-of-job forecast margin (per project, full span) with a per-person breakdown.
+miscRouter.get('/forecast', requireEditor, (req, res) => {
+  res.json(computeJobForecast(req.user));
 });
 
 // Admin: re-import the resourcing spreadsheet (replaces engineers/projects/allocations).
@@ -33,8 +47,8 @@ miscRouter.post('/import', requireAdmin, upload.single('file'), (req, res) => {
   }
 });
 
-// Export everything to an .xlsx in the original resourcing format (+ extra sheets).
-miscRouter.get('/export.xlsx', requireAuth, (_req, res) => {
+// Export everything to an .xlsx (full backup incl. cost & charge-out rates) — leadership only.
+miscRouter.get('/export.xlsx', requireAdmin, (_req, res) => {
   const buf = buildWorkbook();
   const stamp = new Date().toISOString().slice(0, 10);
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');

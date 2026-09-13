@@ -8,8 +8,9 @@ import { eachDay, isWeekend, maxISO, minISO, overlaps, parseISO } from './dates.
  * utilisation for a day = sum(allocation.percent for allocations covering that day)
  * availability is reduced by approved leave (leave.percent).
  */
-export function computeUtilisation(startISO, endISO, { includeWeekends = false } = {}) {
-  const engineers = db.prepare('SELECT * FROM engineers WHERE active = 1 ORDER BY sort_order, name').all();
+export function computeUtilisation(startISO, endISO, { includeWeekends = false, visibleIds = null } = {}) {
+  let engineers = db.prepare('SELECT * FROM engineers WHERE active = 1 ORDER BY sort_order, name').all();
+  if (visibleIds) engineers = engineers.filter((e) => visibleIds.has(e.id)); // scope to what the viewer may see
   const allocations = db
     .prepare(`SELECT * FROM allocations WHERE start_date IS NOT NULL AND end_date IS NOT NULL
               AND start_date <= ? AND end_date >= ?`)

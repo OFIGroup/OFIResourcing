@@ -1,16 +1,31 @@
-import { useState } from 'react';
-import { Project } from '../lib/api';
+import { useEffect, useState } from 'react';
+import { api, Manager, Project, ProjectRate, Role } from '../lib/api';
 
 interface Props {
   value: Project;
+  managers?: Manager[];
+  roles?: Role[];
+  canSeeRates?: boolean; // leadership + managers may view/set charge-out rates
   onClose: () => void;
   onSave: (id: number, patch: Partial<Project>) => Promise<void> | void;
 }
 
-export function ProjectModal({ value, onClose, onSave }: Props) {
+export function ProjectModal({ value, managers = [], roles = [], canSeeRates = false, onClose, onSave }: Props) {
   const [p, setP] = useState<Project>({ ...value });
   const set = (k: keyof Project, v: unknown) => setP((prev) => ({ ...prev, [k]: v }));
   const [busy, setBusy] = useState(false);
+
+  // charge-out rates ($/day): keyed by role name, plus '' for the project default
+  const [rates, setRates] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!canSeeRates) return;
+    api.projectRates(value.id).then((rs: ProjectRate[]) => {
+      const m: Record<string, string> = {};
+      for (const r of rs) m[r.role || ''] = String(r.rate);
+      setRates(m);
+    }).catch(() => {});
+  }, [value.id, canSeeRates]);
+  const setRate = (role: string, v: string) => setRates((prev) => ({ ...prev, [role]: v }));
 
   async function save() {
     setBusy(true);
@@ -23,7 +38,13 @@ export function ProjectModal({ value, onClose, onSave }: Props) {
         category: p.category?.toString().trim() || null,
         status: p.status?.toString().trim() || null,
         hard_deadline: p.hard_deadline || null,
+        manager_id: p.manager_id ?? null,
       });
+      if (canSeeRates) {
+        const payload: ProjectRate[] = Object.entries(rates)
+          .map(([role, v]) => ({ role, rate: Number(v) || 0 })).filter((r) => r.rate > 0);
+        await api.setProjectRates(value.id, payload);
+      }
       onClose();
     } finally { setBusy(false); }
   }
@@ -67,6 +88,36 @@ export function ProjectModal({ value, onClose, onSave }: Props) {
               <input type="date" value={p.hard_deadline ?? ''} onChange={(e) => set('hard_deadline', e.target.value)} />
             </div>
           </div>
+          <div className="field">
+            <label>Project manager (login)</label>
+            <select value={p.manager_id ?? ''} onChange={(e) => set('manager_id', e.target.value ? Number(e.target.value) : null)}>
+              <option value="">— none —</option>
+              {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              {p.manager_id && !managers.some((m) => m.id === p.manager_id) && <option value={p.manager_id}>(current manager #{p.manager_id})</option>}
+            </select>
+            <span className="muted" style={{ fontSize: 12 }}>They'll see every resource assigned to this project, even outside their team.</span>
+          </div>
+
+          {canSeeRates && (
+            <div className="field rates-field">
+              <label>Charge-out rates ($/day)</label>
+              <span className="muted" style={{ fontSize: 12, marginBottom: 4 }}>Set the billing rate per role. The default applies to any role without its own rate.</span>
+              <div className="rate-grid">
+                <div className="rate-row">
+                  <span className="rate-role"><b>Default (any role)</b></span>
+                  <input type="number" min="0" step="1" value={rates[''] ?? ''} placeholder="0"
+                    onChange={(e) => setRate('', e.target.value)} />
+                </div>
+                {roles.map((r) => (
+                  <div className="rate-row" key={r.id}>
+                    <span className="rate-role">{r.name}</span>
+                    <input type="number" min="0" step="1" value={rates[r.name] ?? ''} placeholder="—"
+                      onChange={(e) => setRate(r.name, e.target.value)} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         <div className="foot">
           <button className="btn" onClick={onClose}>Cancel</button>
