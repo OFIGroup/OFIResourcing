@@ -50,6 +50,8 @@ button { font: inherit; cursor: pointer; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.primary:hover { background: var(--accent-dark); }
 .btn.ghost { border-color: transparent; }
+.btn.danger { border-color: var(--over); color: var(--over); background: #fff; }
+.btn.danger:hover { background: var(--over-soft); }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
 .btn-group { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 7px; overflow: hidden; }
 .btn-group button { border: 0; border-right: 1px solid var(--line-strong); background: #fff; padding: 6px 10px; }
@@ -258,9 +260,14 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .pg-yr { display: block; font-size: 8px; line-height: 1; color: #aab3c0; }
 .pg-row { position: relative; height: 24px; border-bottom: 1px solid #f0f3f7; }
 .pg-row:hover { background: #f8fafc; }
-.pg-side { position: sticky; left: 0; z-index: 2; display: block; width: 200px; min-width: 200px; height: 100%; line-height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #fff; box-shadow: 1px 0 0 #c6d0db; }
-.pg-hside { background: #f4f7fb; font-weight: 600; color: #556; z-index: 4; line-height: 22px; }
+.pg-side { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 2px; width: 200px; min-width: 200px; height: 100%; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; background: #fff; box-shadow: 1px 0 0 #c6d0db; }
+.pg-hside { background: #f4f7fb; font-weight: 600; color: #556; z-index: 4; }
 .pg-side b { margin-right: 4px; }
+.pg-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-edit { flex: none; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #8a94a2; font-size: 12px; line-height: 1; cursor: pointer; opacity: 0; transition: opacity .12s, background .12s, color .12s; }
+.pg-row:hover .pg-edit { opacity: 1; }
+.pg-edit:hover { background: #e4ebf5; color: #1E63D8; }
+.pg-edit:focus-visible { opacity: 1; outline: 2px solid #1E63D8; outline-offset: 1px; }
 .pg-bar { position: absolute; top: 3px; height: 18px; border-radius: 4px; display: flex; align-items: center; padding: 0 6px; overflow: hidden; color: #fff; font-size: 11px; z-index: 1; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
 .pg-bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgba(0,0,0,.25); }
 .pg-row.pg-clickable { cursor: pointer; }

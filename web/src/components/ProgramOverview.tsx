@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type Ref } from 'react';
-import { Allocation, api, Engineer, Project, Requirement, Role } from '../lib/api';
+import { Allocation, api, Engineer, Manager, Project, Requirement, Role } from '../lib/api';
 import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, todayISO } from '../lib/dates';
+import { ProjectModal } from './ProjectModal';
 
 const WIDE_FROM = '2024-01-01';
 const WIDE_TO = '2030-12-31';
@@ -39,9 +40,10 @@ interface GanttRow { id: number; job_number: string | null; name: string; color:
 // Portfolio Gantt on the SAME month geometry as the matrix: each bar is positioned by month-fraction so
 // its edges land on the month columns below. Clicking a project expands its own requirement bars beneath
 // it. Horizontal scroll is synced with the matrix; the whole section collapses via its header chevron.
-function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggleProject, collapsed, onToggleSection, scrollRef, onScroll }: {
+function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggleProject, onEditProject, onOpenDemand, collapsed, onToggleSection, scrollRef, onScroll }: {
   rows: GanttRow[]; months: Month[]; monthW: number; reqsByProject: Map<number, Requirement[]>;
-  expanded: Set<number>; onToggleProject: (id: number) => void;
+  expanded: Set<number>; onToggleProject: (id: number) => void; onEditProject: (id: number) => void;
+  onOpenDemand: (id: number) => void;
   collapsed: boolean; onToggleSection: () => void;
   scrollRef: Ref<HTMLDivElement>; onScroll: () => void;
 }) {
@@ -72,9 +74,15 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
           const open = expanded.has(r.id);
           return (
             <Fragment key={r.id}>
-              <div className={`pg-row${canExpand ? ' pg-clickable' : ''}`} style={{ width: rowW }} onClick={canExpand ? () => onToggleProject(r.id) : undefined}>
-                <div className="pg-side" title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${canExpand ? ` — ${qs.length} requirement${qs.length === 1 ? '' : 's'} (click to expand)` : ''}`}>
-                  <span className="pg-exp">{canExpand ? (open ? '▾' : '▸') : ''}</span>{r.job_number ? <b>{r.job_number}</b> : null} {r.name}
+              <div className={`pg-row pg-clickable`} style={{ width: rowW }}
+                onClick={canExpand ? () => onToggleProject(r.id) : undefined}
+                onDoubleClick={() => onOpenDemand(r.id)}>
+                <div className="pg-side" title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${canExpand ? ` — ${qs.length} requirement${qs.length === 1 ? '' : 's'} (click to expand)` : ''} · double-click → project demand`}>
+                  <span className="pg-exp">{canExpand ? (open ? '▾' : '▸') : ''}</span>
+                  <span className="pg-name">{r.job_number ? <b>{r.job_number}</b> : null} {r.name}</span>
+                  <button className="pg-edit" title="Edit project" aria-label={`Edit ${r.job_number ? r.job_number + ' ' : ''}${r.name}`}
+                    onClick={(e) => { e.stopPropagation(); onEditProject(r.id); }}
+                    onDoubleClick={(e) => e.stopPropagation()}>✎</button>
                 </div>
                 <div className="pg-bar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
                   title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}`}>
@@ -104,14 +112,19 @@ interface Props {
   engineers: Engineer[];
   projects: Project[];
   roles: Role[];
+  canSeeRates?: boolean;
+  onUpdateProject: (id: number, patch: Partial<Project>) => Promise<void> | void;
+  onOpenDemand: (projectId: number) => void;
   flash: (m: string, err?: boolean) => void;
 }
 
 // Program-wide resourcing overview: monthly FTE demand (required roles) and supply (committed people)
 // across every active project, on a shared month axis.
-export function ProgramOverview({ engineers, projects, roles, flash }: Props) {
+export function ProgramOverview({ engineers, projects, roles, canSeeRates = false, onUpdateProject, onOpenDemand, flash }: Props) {
   const [reqs, setReqs] = useState<Requirement[]>([]);
   const [allocs, setAllocs] = useState<Allocation[]>([]);
+  const [managers, setManagers] = useState<Manager[]>([]);
+  const [editProject, setEditProject] = useState<Project | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   // one shared horizontal scrollbar drives all three panels (they have no horizontal scrollbar of their own)
@@ -135,7 +148,13 @@ export function ProgramOverview({ engineers, projects, roles, flash }: Props) {
       .then(([r, a]) => { setReqs(r); setAllocs(a); })
       .catch((e) => flash((e as Error).message, true))
       .finally(() => setLoaded(true));
+    api.managers().then(setManagers).catch(() => {});
   }, [flash]);
+
+  // keep the open modal's values fresh if the project list refreshes after a save
+  useEffect(() => {
+    setEditProject((cur) => (cur ? projects.find((p) => p.id === cur.id) ?? cur : cur));
+  }, [projects]);
 
   const activeProjIds = useMemo(() => new Set(projects.filter((p) => !p.archived).map((p) => p.id)), [projects]);
   const engById = useMemo(() => new Map(engineers.map((e) => [e.id, e])), [engineers]);
@@ -260,6 +279,8 @@ export function ProgramOverview({ engineers, projects, roles, flash }: Props) {
       <div className="po-sections">
         <ProjectsGantt rows={projectRows} months={months} monthW={monthW} reqsByProject={reqsByProject}
           expanded={expanded} onToggleProject={toggleProject}
+          onEditProject={(id) => setEditProject(projects.find((p) => p.id === id) ?? null)}
+          onOpenDemand={onOpenDemand}
           collapsed={!showProjects} onToggleSection={() => setShowProjects((v) => !v)}
           scrollRef={ganttRef} onScroll={() => {}} />
 
@@ -334,6 +355,17 @@ export function ProgramOverview({ engineers, projects, roles, flash }: Props) {
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(200,50,50,0.7)' }} /> over-allocated (&gt; 1 FTE)</span>
         <span className="muted">Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span.</span>
       </div>
+
+      {editProject && (
+        <ProjectModal
+          value={editProject}
+          managers={managers}
+          roles={roles}
+          canSeeRates={canSeeRates}
+          onClose={() => setEditProject(null)}
+          onSave={(id, patch) => onUpdateProject(id, patch)}
+        />
+      )}
     </div>
   );
 }

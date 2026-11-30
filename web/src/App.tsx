@@ -16,7 +16,7 @@ import { ForecastReport } from './components/ForecastReport';
 import { ProgramOverview } from './components/ProgramOverview';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.1';
+export const APP_VERSION = '2.2';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -310,7 +310,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
       </div>
 
       {view === 'overview' ? (
-        <ProgramOverview engineers={engineers} projects={projects} roles={roles} flash={flash} />
+        <ProgramOverview engineers={engineers} projects={projects} roles={roles} canSeeRates={canEdit} onUpdateProject={updateProjectFields} onOpenDemand={(id) => { setProjectFilter(id); setView('demand'); }} flash={flash} />
       ) : view === 'costs' ? (
         <CostsView from={rangeStart} to={rangeEnd} projects={projects} flash={flash} />
       ) : view === 'grid' ? (

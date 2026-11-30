@@ -27,6 +27,17 @@ export function ProjectModal({ value, managers = [], roles = [], canSeeRates = f
   }, [value.id, canSeeRates]);
   const setRate = (role: string, v: string) => setRates((prev) => ({ ...prev, [role]: v }));
 
+  const archived = !!p.archived;
+  async function toggleArchive() {
+    const next = archived ? 0 : 1;
+    if (!archived && !confirm(`Archive "${p.job_number ? p.job_number + ' · ' : ''}${p.name}"? It will be hidden from the timeline, grids and selectors (its allocations too), but kept and can be restored.`)) return;
+    setBusy(true);
+    try {
+      await onSave(value.id, { archived: next });
+      onClose();
+    } finally { setBusy(false); }
+  }
+
   async function save() {
     setBusy(true);
     try {
@@ -120,6 +131,10 @@ export function ProjectModal({ value, managers = [], roles = [], canSeeRates = f
           )}
         </div>
         <div className="foot">
+          <button className={`btn ${archived ? 'primary' : 'danger'}`} style={{ marginRight: 'auto' }} disabled={busy} onClick={toggleArchive}
+            title={archived ? 'Restore this project to the active views' : 'Hide this project from the working views (reversible)'}>
+            {archived ? 'Restore' : 'Archive'}
+          </button>
           <button className="btn" onClick={onClose}>Cancel</button>
           <button className="btn primary" disabled={busy || !p.name.trim()} onClick={save}>Save</button>
         </div>
