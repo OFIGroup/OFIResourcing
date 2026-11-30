@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Allocation, api, compareProjects, Engineer, Project, Role } from '../lib/api';
 import { addDays, parseISO, startOfWeek, todayISO } from '../lib/dates';
+import { GridPasteCell, GridPasteModal } from './GridPasteModal';
 
 const WIDE_FROM = '2025-01-01';
 const WIDE_TO = '2028-12-31';
@@ -12,14 +13,20 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
 interface Props {
   projects: Project[]; engineers: Engineer[]; roles: Role[]; canEdit: boolean;
   initialProjectId?: number | null; flash: (m: string, err?: boolean) => void; onChanged?: () => void;
+  onSelectProject?: (id: number) => void; // the user picked a project here — keep Project demand on the same one
 }
 
 // Spreadsheet-style allocation grid with range selection, fill, copy/paste and delete.
-export function GridView({ projects, engineers, roles, canEdit, initialProjectId, flash, onChanged }: Props) {
+export function GridView({ projects, engineers, roles, canEdit, initialProjectId, flash, onChanged, onSelectProject }: Props) {
   const [projectId, setProjectId] = useState<number | null>(initialProjectId ?? projects[0]?.id ?? null);
   const [allocs, setAllocs] = useState<Allocation[]>([]);
   const [extraRows, setExtraRows] = useState<number[]>([]);
   const [addPick, setAddPick] = useState<number | ''>('');
+  // "role lines" a PM adds to plan a discipline; engineer_id null = still open, else the resource filling it
+  const [roleLines, setRoleLines] = useState<{ id: number; role: string; engineer_id: number | null }[]>([]);
+  const roleSeq = useRef(0);
+  const [rolePick, setRolePick] = useState<string>('');
+  const [pasteOpen, setPasteOpen] = useState(false);
   const [edits, setEdits] = useState<Record<string, number>>({});
   const [anchor, setAnchor] = useState({ r: 0, c: 0 });
   const [active, setActive] = useState({ r: 0, c: 0 });
@@ -36,7 +43,7 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
     api.allocations(WIDE_FROM, WIDE_TO).then((a) => { setAllocs(a.filter((x) => x.project_id === projectId && x.start_date && x.end_date)); setEdits({}); }).catch(() => {});
   };
   useEffect(load, [projectId]);
-  useEffect(() => { setExtraRows([]); setAddPick(''); }, [projectId]);
+  useEffect(() => { setExtraRows([]); setAddPick(''); setRoleLines([]); setRolePick(''); }, [projectId]);
 
   const weeks = useMemo(() => {
     const dates = allocs.flatMap((a) => [a.start_date!, a.end_date!]);
@@ -48,13 +55,31 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
     return out;
   }, [allocs]);
 
+  // engineer → the role line they're filling (so the row shows the planned role and can be re-opened)
+  const filledRole = useMemo(() => {
+    const m = new Map<number, { lineId: number; role: string }>();
+    for (const l of roleLines) if (l.engineer_id != null) m.set(l.engineer_id, { lineId: l.id, role: l.role });
+    return m;
+  }, [roleLines]);
+  const openLines = useMemo(() => roleLines.filter((l) => l.engineer_id == null), [roleLines]);
+  // engineer → the role saved on their allocations for THIS project (survives leaving and returning to the grid)
+  const allocRole = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const a of allocs) if (a.role && !m.has(a.engineer_id)) m.set(a.engineer_id, a.role);
+    return m;
+  }, [allocs]);
+  // the role a row carries on this project: planned line → saved on allocations → the person's own discipline
+  const roleOf = (e: Engineer): string | null => filledRole.get(e.id)?.role ?? allocRole.get(e.id) ?? e.role_title ?? null;
+
   const rowEngineers = useMemo(() => {
     const ids = new Set<number>(allocs.map((a) => a.engineer_id));
     extraRows.forEach((id) => ids.add(id));
+    filledRole.forEach((_v, id) => ids.add(id));
     const order = new Map(roles.map((r, i) => [r.name, i]));
+    const sortRole = (e: Engineer) => filledRole.get(e.id)?.role ?? allocRole.get(e.id) ?? e.role_title ?? '';
     return [...ids].map((id) => engineers.find((e) => e.id === id)).filter((e): e is Engineer => !!e)
-      .sort((a, b) => ((order.get(a.role_title || '') ?? 999) - (order.get(b.role_title || '') ?? 999)) || a.name.localeCompare(b.name));
-  }, [allocs, extraRows, engineers, roles]);
+      .sort((a, b) => ((order.get(sortRole(a)) ?? 999) - (order.get(sortRole(b)) ?? 999)) || a.name.localeCompare(b.name));
+  }, [allocs, extraRows, filledRole, allocRole, engineers, roles]);
 
   const rows = rowEngineers.length, cols = weeks.length;
   const key = (engId: number, wk: string) => `${engId}:${wk}`;
@@ -84,7 +109,7 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
       if (r < 0 || r >= rows || c < 0 || c >= cols) continue;
       const e = rowEngineers[r], wk = weeks[c];
       ne[key(e.id, wk)] = val;
-      cells.push({ engineer_id: e.id, project_id: projectId!, week_start: wk, percent: val, role: e.role_title || null });
+      cells.push({ engineer_id: e.id, project_id: projectId!, week_start: wk, percent: val, role: roleOf(e) });
     }
     if (!cells.length) return;
     setEdits((p) => ({ ...p, ...ne }));
@@ -153,10 +178,55 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
 
   const notYetRows = engineers.filter((e) => e.active && !rowEngineers.some((r) => r.id === e.id)).sort((a, b) => a.name.localeCompare(b.name));
 
+  // role-line lifecycle: assign a resource → fills the line; remove a resource → re-opens it; delete an open line → gone
+  function assignRole(lineId: number, engineerId: number) {
+    setRoleLines((p) => p.map((l) => (l.id === lineId ? { ...l, engineer_id: engineerId } : l)));
+  }
+  function reopenRole(lineId: number) {
+    setRoleLines((p) => p.map((l) => (l.id === lineId ? { ...l, engineer_id: null } : l)));
+  }
+  function deleteLine(lineId: number) {
+    setRoleLines((p) => p.filter((l) => l.id !== lineId));
+  }
+  // "Paste from spreadsheet": write every pasted cell in one go, then reload so new people / weeks appear.
+  async function applyPaste(cells: GridPasteCell[], engineerIds: number[]) {
+    try {
+      if (cells.length) await api.setAllocationWeeks(cells.map((c) => ({ ...c, project_id: projectId! })));
+      setExtraRows((p) => [...new Set([...p, ...engineerIds])]); // keep pasted people visible even with no hours yet
+      load(); onChanged?.();
+      flash(`Imported ${cells.length} cell${cells.length === 1 ? '' : 's'} for ${engineerIds.length} resource${engineerIds.length === 1 ? '' : 's'}`);
+    } catch (err) { flash((err as Error).message, true); throw err; }
+  }
+  // the current grid as rows of text (or an example when it's empty) — the "Sample spreadsheet" download
+  const pasteTemplate = (): string[][] => {
+    const head = ['Resource', 'Role / discipline', ...weeks.map(fmtWk)];
+    if (!rowEngineers.length) return [head, ['(resource name)', roles[0]?.name ?? '', ...weeks.map((_w, i) => (i < 4 ? '100' : ''))]];
+    return [head, ...rowEngineers.map((e) => [e.name, roleOf(e) ?? '', ...weeks.map((w) => String(cellValue(e.id, w) || ''))])];
+  };
+
+  // × on a resource row: take the person off this project. If the row carries a role, that role is left as an
+  // open line (which a second × deletes). Saved hours are cleared first, after a confirm.
+  const hasHours = (id: number) => weeks.some((w) => cellValue(id, w) > 0);
+  function removeRow(e: Engineer) {
+    const fr = filledRole.get(e.id);
+    const roleName = fr?.role ?? allocRole.get(e.id) ?? null;
+    const reopen = () => {
+      if (fr) reopenRole(fr.lineId);
+      else if (roleName) setRoleLines((p) => [...p, { id: ++roleSeq.current, role: roleName, engineer_id: null }]);
+      setExtraRows((p) => p.filter((id) => id !== e.id));
+    };
+    if (!hasHours(e.id)) { reopen(); return; }
+    if (!confirm(`Remove ${e.name} from ${project?.name ?? 'this project'}?\n\nThis deletes their allocations on this project${roleName ? ` and leaves the "${roleName}" role open` : ''}. It can't be undone from here.`)) return;
+    const cells = weeks.map((wk) => ({ engineer_id: e.id, project_id: projectId!, week_start: wk, percent: 0, role: null }));
+    api.setAllocationWeeks(cells)
+      .then(() => { reopen(); load(); onChanged?.(); })
+      .catch((err) => flash((err as Error).message, true));
+  }
+
   return (
     <div className="grid-page">
       <div className="grid-controls">
-        <select value={projectId ?? ''} onChange={(e) => setProjectId(Number(e.target.value))}>
+        <select value={projectId ?? ''} onChange={(e) => { const id = Number(e.target.value); setProjectId(id); onSelectProject?.(id); }}>
           {projects.slice().sort(compareProjects).map((p) => <option key={p.id} value={p.id}>{p.job_number ? p.job_number + ' · ' : ''}{p.name}</option>)}
         </select>
         {canEdit && (
@@ -165,6 +235,13 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
             {notYetRows.map((e) => <option key={e.id} value={e.id}>{e.name}{e.role_title ? ` — ${e.role_title}` : ''}</option>)}
           </select>
         )}
+        {canEdit && (
+          <select value={rolePick} onChange={(e) => { const role = e.target.value; if (role) { setRoleLines((p) => [...p, { id: ++roleSeq.current, role, engineer_id: null }]); setRolePick(''); } }} title="Add a role line to plan a discipline, then assign a resource to it">
+            <option value="">＋ Add a role…</option>
+            {roles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+          </select>
+        )}
+        {canEdit && project && <button className="btn" onClick={() => setPasteOpen(true)} title="Import a block copied from a spreadsheet laid out like this grid">⤒ Paste from spreadsheet</button>}
         <button className="btn" onClick={load} title="Reload from the database">↻ Refresh</button>
         <span className="hint">Drag to select · type / double-click to edit · <b>Ctrl+C/V</b> copy-paste · <b>Ctrl+D</b> fill down · <b>Ctrl+R</b> fill right · <b>Del</b> clear · paste from Excel.</span>
       </div>
@@ -180,11 +257,16 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
               </tr>
             </thead>
             <tbody>
-              {rows === 0 && <tr><td colSpan={2 + cols} className="muted" style={{ padding: 12 }}>No resources on this project yet — use “Add resource…”.</td></tr>}
+              {rows === 0 && openLines.length === 0 && <tr><td colSpan={2 + cols} className="muted" style={{ padding: 12 }}>No resources on this project yet — use “Add resource…” or “Add a role…”.</td></tr>}
               {rowEngineers.map((e, r) => (
-                <tr key={e.id}>
-                  <td className="ag-name">{e.name}{e.is_external ? <span className="ext">EXT</span> : null}</td>
-                  <td className="ag-role">{e.role_title || ''}</td>
+                <tr key={e.id} className={filledRole.has(e.id) ? 'ag-filledrole' : ''}>
+                  <td className="ag-name">
+                    <span className="ag-nametxt">{e.name}{e.is_external ? <span className="ext">EXT</span> : null}</span>
+                    {canEdit && (
+                      <button className="ag-remove" title={(filledRole.has(e.id) || allocRole.has(e.id)) ? 'Remove resource from this project — re-opens the role' : 'Remove resource from this project'} onClick={() => removeRow(e)}>×</button>
+                    )}
+                  </td>
+                  <td className="ag-role">{filledRole.has(e.id) ? <span className="ag-roletag">{filledRole.get(e.id)!.role}</span> : (allocRole.get(e.id) ?? e.role_title ?? '')}</td>
                   {weeks.map((w, c) => {
                     const v = cellValue(e.id, w);
                     const inSel = r >= rect.r1 && r <= rect.r2 && c >= rect.c1 && c <= rect.c2;
@@ -202,10 +284,45 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                   })}
                 </tr>
               ))}
+              {openLines.map((rr) => {
+                const picks = [...notYetRows].sort((a, b) => {
+                  const am = a.role_title === rr.role ? 0 : 1, bm = b.role_title === rr.role ? 0 : 1;
+                  return am - bm || a.name.localeCompare(b.name);
+                });
+                return (
+                  <tr key={`role-${rr.id}`} className="ag-rolerow">
+                    <td className="ag-name">
+                      <select className="ag-assign" defaultValue="" disabled={!canEdit}
+                        onChange={(e) => { const id = Number(e.target.value); if (id) assignRole(rr.id, id); }}
+                        title="Assign a resource to fill this role">
+                        <option value="">— assign resource —</option>
+                        {picks.map((e) => <option key={e.id} value={e.id}>{e.name}{e.role_title ? ` — ${e.role_title}` : ''}</option>)}
+                      </select>
+                    </td>
+                    <td className="ag-role">
+                      <span className="ag-roletag">{rr.role}</span>
+                      <button className="ag-role-x" title="Delete this role line" onClick={() => deleteLine(rr.id)}>×</button>
+                    </td>
+                    {weeks.map((w) => <td key={w} className="ag-cell ag-roleblank" title="Assign a resource to this role before allocating" />)}
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
+
+      {pasteOpen && project && (
+        <GridPasteModal
+          projectLabel={`${project.job_number ? project.job_number + ' · ' : ''}${project.name}`}
+          engineers={engineers} roles={roles}
+          defaultRole={(id) => { const e = engineers.find((x) => x.id === id); return e ? roleOf(e) : null; }}
+          template={pasteTemplate()}
+          templateName={`allocation-grid-${(project.job_number || project.name).replace(/[^\w.-]+/g, '_')}.csv`}
+          onClose={() => setPasteOpen(false)}
+          onApply={applyPaste}
+        />
+      )}
     </div>
   );
 }

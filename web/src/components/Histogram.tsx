@@ -47,9 +47,10 @@ interface Props {
   initialProjectId?: number | null;
   flash: (m: string, err?: boolean) => void;
   onProjectChanged?: () => void; // tell the parent to reload (so the timeline stays in sync)
+  onSelectProject?: (id: number) => void; // the user picked a project here — keep the Allocation grid on the same one
 }
 
-export function Histogram({ projects, engineers, roles, canEdit, initialProjectId, flash, onProjectChanged }: Props) {
+export function Histogram({ projects, engineers, roles, canEdit, initialProjectId, flash, onProjectChanged, onSelectProject }: Props) {
   const [projectId, setProjectId] = useState<number | null>(initialProjectId ?? projects[0]?.id ?? null);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [crewMember, setCrewMember] = useState<number | null>(null);
@@ -297,7 +298,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   return (
     <div className="hist-page" ref={pageRef}>
       <div className="hist-controls">
-        <select value={projectId ?? ''} onChange={(e) => setProjectId(Number(e.target.value))}>
+        <select value={projectId ?? ''} onChange={(e) => { const id = Number(e.target.value); setProjectId(id); onSelectProject?.(id); }}>
           {projects.slice().sort(compareProjects).map((p) => <option key={p.id} value={p.id}>{p.job_number ? p.job_number + ' · ' : ''}{p.name}</option>)}
         </select>
         <select value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)} title="Focus on a single role">

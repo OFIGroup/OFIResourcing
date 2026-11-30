@@ -13,19 +13,19 @@ projectsRouter.get('/', requireAuth, (req, res) => {
 });
 
 projectsRouter.post('/', requireEditor, (req, res) => {
-  const { job_number, name, pm, site, category, status, hard_deadline, color, manager_id } = req.body || {};
+  const { job_number, name, pm, site, category, status, hard_deadline, color, manager_id, brief } = req.body || {};
   if (!name) return res.status(400).json({ error: 'name required' });
   const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM projects').get().m;
   const info = db
-    .prepare(`INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order, manager_id)
-              VALUES(?,?,?,?,?,?,?,?,?,?)`)
+    .prepare(`INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order, manager_id, brief)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
     .run(job_number || null, name, pm || null, site || null, category || null, status || null,
-         hard_deadline || null, color || '#59a14f', maxOrder + 1, manager_id || null);
+         hard_deadline || null, color || '#59a14f', maxOrder + 1, manager_id || null, brief || null);
   res.json(db.prepare('SELECT * FROM projects WHERE id = ?').get(info.lastInsertRowid));
 });
 
 projectsRouter.patch('/:id', requireEditor, (req, res) => {
-  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived', 'manager_id'];
+  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived', 'manager_id', 'brief'];
   const sets = [];
   const vals = [];
   for (const f of fields) {

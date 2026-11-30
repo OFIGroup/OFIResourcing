@@ -270,6 +270,13 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .pg-edit:focus-visible { opacity: 1; outline: 2px solid #1E63D8; outline-offset: 1px; }
 .pg-bar { position: absolute; top: 3px; height: 18px; border-radius: 4px; display: flex; align-items: center; padding: 0 6px; overflow: hidden; color: #fff; font-size: 11px; z-index: 1; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
 .pg-bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgba(0,0,0,.25); }
+/* project label: "job · name", may overhang the bar, pinned beside the name column while its bar is scrolled under it */
+.pg-labelbox { position: absolute; top: 3px; height: 18px; display: flex; align-items: center; overflow: clip; pointer-events: none; z-index: 1; }
+.pg-bar.pg-pbar { display: block; padding: 0; overflow: clip; }
+.pg-ptrack { height: 100%; display: flex; align-items: center; }
+.pg-plabel { position: sticky; left: 200px; white-space: nowrap; color: #fff; font-size: 11px; line-height: 18px; padding: 0 7px; text-shadow: 0 1px 1px rgba(0,0,0,.35); }
+.pg-plabel.dark { color: #1f2733; text-shadow: none; }
+.pg-plabel b { font-weight: 700; }
 .pg-row.pg-clickable { cursor: pointer; }
 .pg-row.pg-clickable:hover .pg-side { background: #f1f5fa; }
 .pg-exp { display: inline-block; width: 12px; color: #8a94a2; font-size: 9px; }
@@ -321,6 +328,21 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .alloc-grid .ag-cell.active { box-shadow: inset 0 0 0 2px var(--ofi-blue); z-index: 1; }
 .alloc-grid .ag-cell .ag-val { display: block; min-height: 24px; line-height: 24px; padding: 0 2px; }
 .alloc-grid .ag-cell .ag-edit { width: 100%; box-sizing: border-box; border: none; background: #fff; text-align: center; padding: 0 2px; height: 24px; font-size: 12px; box-shadow: inset 0 0 0 2px var(--ofi-blue); }
+/* remove (×) on a resource row — re-opens a filled role line, or removes a plain added row */
+.alloc-grid td.ag-name .ag-remove { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); border: 0; background: transparent; color: #b5762a; font-size: 15px; line-height: 1; cursor: pointer; padding: 0 3px; border-radius: 4px; opacity: 0; }
+.alloc-grid tbody tr:hover td.ag-name .ag-remove { opacity: 1; }
+.alloc-grid td.ag-name .ag-remove:hover { background: var(--over-soft); color: var(--over); }
+.alloc-grid .ag-nametxt { display: inline-block; max-width: calc(100% - 16px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
+.alloc-grid tr.ag-filledrole td.ag-name { background: #eef6ff; }
+
+/* unfilled role planning line: pick a resource to fill it */
+.alloc-grid .ag-rolerow .ag-name { background: #fff6e6; padding: 2px 6px; }
+.alloc-grid .ag-rolerow .ag-role { background: #fffaf0; }
+.alloc-grid .ag-assign { width: 100%; box-sizing: border-box; font-size: 11px; padding: 2px 4px; border: 1px dashed #d8a657; border-radius: 5px; background: #fff; color: var(--ink); }
+.alloc-grid .ag-roletag { display: inline-block; font-weight: 600; color: #8a5a00; background: #fbe8c6; border-radius: 4px; padding: 1px 7px; font-size: 11px; }
+.alloc-grid .ag-role-x { border: 0; background: transparent; color: #b07; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; margin-left: 4px; color: #b5762a; }
+.alloc-grid .ag-role-x:hover { color: var(--over); }
+.alloc-grid .ag-cell.ag-roleblank { background: repeating-linear-gradient(135deg, #fff 0 5px, #fbf2e2 5px 10px); cursor: default; }
 .grid-scroll:focus { outline: none; }
 .hist-controls select { min-width: 260px; }
 .hist-summary { color: var(--muted); font-size: 12px; }
@@ -346,6 +368,7 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .hist-reqs-section h3 { margin: 4px 0 2px; font-size: 15px; font-family: var(--font-head); color: var(--ofi-blue); }
 .reqs-head { display: flex; align-items: center; gap: 12px; position: sticky; left: 16px; width: max-content; }
 .bulk-preview { margin-top: 6px; max-height: 260px; overflow: auto; }
+.gp-error { background: var(--over-soft); border: 1px solid var(--over); color: #7a1f1f; border-radius: 6px; padding: 7px 10px; font-size: 12px; }
 .rq-table tr.bulk-bad td { background: var(--over-soft); }
 .rq-gantt { margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
 .rq-grow { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
@@ -539,13 +562,45 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .print-legend .sw.off { background: #9aa6b1; }
 .print-legend .gen { margin-left: auto; }
 
+/* ---- Pipeline PDF: portfolio Gantt (today onward) + project briefs ---- */
+.pl-gantt { position: relative; margin-top: 4px; border: 1px solid #cbd3dc; border-radius: 6px; overflow: hidden; }
+.pl-lines { position: absolute; top: 22px; bottom: 0; left: 0; right: 0; pointer-events: none; z-index: 0; }
+.pl-line { position: absolute; top: 0; bottom: 0; width: 1px; background: #e4e9ef; }
+.pl-line.yr { background: #b7c2cf; width: 1.5px; }
+.pl-today { position: absolute; top: 0; bottom: 0; width: 1.5px; background: var(--over); opacity: .6; }
+.pl-row { display: flex; align-items: stretch; min-height: 22px; border-top: 1px solid #eef1f5; }
+.pl-row:first-child { border-top: 0; }
+.pl-head-row { background: var(--ofi-blue); color: #fff; }
+.pl-track { position: relative; flex: 1 1 auto; align-self: stretch; }
+.pl-mlabel { position: absolute; top: 0; height: 22px; line-height: 22px; font-size: 9px; text-align: center; overflow: hidden; white-space: nowrap; box-sizing: border-box; }
+.pl-mlabel.yr { box-shadow: inset 1px 0 0 rgba(255,255,255,.5); }
+.pl-yr { display: block; margin-top: -8px; font-size: 7px; opacity: .85; }
+.pl-bar { position: absolute; top: 3px; height: 16px; border-radius: 4px; z-index: 1; box-shadow: inset 0 0 0 1px rgba(0,0,0,.08); }
+/* project name on the bar — drawn dark underneath and white on top; the white copy is clipped to the bar,
+   so the name reads white on the bar and dark where it runs past the bar's end */
+.pl-label { position: absolute; top: 3px; height: 16px; line-height: 16px; font-size: 10px; white-space: nowrap; padding: 0 6px; color: #fff; text-shadow: 0 1px 1px rgba(0,0,0,.35); z-index: 2; }
+.pl-label.dark { color: #1f2733; text-shadow: none; z-index: 0; }
+.pl-label.dark.over { z-index: 2; } /* pale bar: the dark name sits on top of it */
+.pl-label b { font-weight: 700; }
+.pl-wlayer { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.pl-briefs-h { font-family: var(--font-head); color: var(--ofi-blue); font-size: 14px; margin: 16px 0 8px; }
+.pl-briefs { display: flex; flex-direction: column; gap: 9px; }
+.pl-brief { break-inside: avoid; border: 1px solid #e2e7ee; border-radius: 6px; padding: 7px 10px; }
+.pl-brief-head { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; margin-bottom: 3px; }
+.pl-swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; align-self: center; }
+.pl-brief-title { font-size: 12.5px; }
+.pl-brief-meta { color: var(--muted); font-size: 10.5px; margin-left: auto; white-space: nowrap; }
+.pl-brief-body { font-size: 11.5px; line-height: 1.4; white-space: pre-wrap; }
+
 @media print {
   @page { size: A4 landscape; margin: 10mm; }
   body { background: #fff; }
   #root { display: none !important; }   /* the app; the print view is portaled to <body> */
   .print-view { position: static; padding: 0; overflow: visible; }
   .print-actions { display: none !important; }
-  .pg-bar, .pg-off, .pg-hcell, .pg-daycell.we, .pg-we, .print-head { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .pg-bar, .pg-off, .pg-hcell, .pg-daycell.we, .pg-we, .print-head,
+  .pl-bar, .pl-head-row, .pl-swatch, .pl-today { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .pl-brief { break-inside: avoid; }
   .pg thead { display: table-header-group; }   /* repeat day header on each page */
   .pg tr { break-inside: avoid; }
 }
@@ -554,3 +609,15 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .hint { color: var(--muted); font-size: 11px; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #1f2733; color: #fff; padding: 9px 16px; border-radius: 8px; z-index: 200; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.3); }
 .toast.error { background: var(--over); }
+
+/* persistent messages / errors — stay until dismissed with the × */
+.msg-panel { position: fixed; top: 64px; right: 16px; z-index: 250; width: 340px; max-width: calc(100vw - 32px); max-height: calc(100vh - 90px); overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.msg-panel-head { display: flex; align-items: center; justify-content: space-between; font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; padding: 0 2px; }
+.msg-clear { border: 0; background: transparent; color: var(--accent); font-size: 11px; cursor: pointer; padding: 2px 4px; }
+.msg-clear:hover { text-decoration: underline; }
+.msg { display: flex; align-items: flex-start; gap: 8px; border-radius: 8px; padding: 9px 10px 9px 12px; font-size: 12.5px; line-height: 1.35; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+.msg.error { background: #fdecec; border: 1px solid var(--over); color: #7a1f1f; border-left-width: 4px; }
+.msg-body { flex: 1 1 auto; word-break: break-word; }
+.msg-time { color: #a06a6a; font-variant-numeric: tabular-nums; font-size: 11px; margin-right: 2px; }
+.msg-x { flex: none; border: 0; background: transparent; color: #a33; font-size: 17px; line-height: 1; cursor: pointer; padding: 0 2px; border-radius: 4px; }
+.msg-x:hover { background: rgba(170,50,50,.15); color: #7a1f1f; }

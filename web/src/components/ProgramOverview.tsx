@@ -2,6 +2,10 @@ import { Fragment, useEffect, useMemo, useRef, useState, type Ref } from 'react'
 import { Allocation, api, Engineer, Manager, Project, Requirement, Role } from '../lib/api';
 import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, todayISO } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
+import { textWidth } from '../lib/measure';
+
+// measured in bold so the estimate errs wide (the job number is bold; a too-narrow track would clip the label)
+const PLABEL_FONT = 'bold 11px "Helvetica Neue", Helvetica, Arial, sans-serif';
 
 const WIDE_FROM = '2024-01-01';
 const WIDE_TO = '2030-12-31';
@@ -58,6 +62,13 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
   };
   const trackW = n * monthW;
   const rowW = SIDE + trackW + SUM_W; // trailing SUM_W matches the matrix's Σ column so scroll ranges align
+  // Width of a project's label track: its bar plus one label-width. Pinning happens inside this track, so the
+  // label stays readable (overhanging in dark text) while any of its bar is on screen, then leaves with it.
+  const labelTrackW = (r: GanttRow) => {
+    const barW = Math.max(4, xT(addDays(r.to, 1)) - xT(r.from));
+    const textW = textWidth(`${r.job_number ? r.job_number + ' · ' : ''}${r.name}`, PLABEL_FONT) + 18;
+    return Math.max(0, Math.min(rowW - SIDE - xT(r.from), barW + textW));
+  };
   return (
     <div className="pg-sync" ref={scrollRef} onScroll={onScroll} style={{ flex: collapsed ? '0 0 auto' : '1 1 0', minHeight: 0 }}>
       <div className="pg-grid" style={{ width: rowW }}>
@@ -84,9 +95,18 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
                     onClick={(e) => { e.stopPropagation(); onEditProject(r.id); }}
                     onDoubleClick={(e) => e.stopPropagation()}>✎</button>
                 </div>
-                <div className="pg-bar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
+                {/* The label ("job · name") sits in a track running from the bar start to the row end, so it can
+                    overhang a short bar and stay pinned beside the name column when the bar starts off-screen
+                    (as on the Timeline). It is drawn twice in the same place: dark underneath, and white inside
+                    the bar (which clips it) — so text is white on the bar and dark where it runs past the end. */}
+                <div className="pg-labelbox" style={{ left: SIDE + xT(r.from), width: labelTrackW(r) }}>
+                  <span className="pg-plabel dark">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}</span>
+                </div>
+                <div className="pg-bar pg-pbar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
                   title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}`}>
-                  <span className="pg-bar-label">{r.job_number || r.name}</span>
+                  <div className="pg-ptrack" style={{ width: labelTrackW(r) }}>
+                    <span className="pg-plabel">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}</span>
+                  </div>
                 </div>
               </div>
               {open && qs.map((q) => (
@@ -236,7 +256,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     return { months, demandRows, supplyRows, totalDemand, totalSupply, maxDemandCell, span, projectRows, reqsByProject };
   }, [reqs, allocs, activeProjIds, engById, roles, projects]);
 
-  if (!loaded) return <div className="muted" style={{ padding: 24 }}>Loading program overview…</div>;
+  if (!loaded) return <div className="muted" style={{ padding: 24 }}>Loading pipeline overview…</div>;
   if (!model) return <div className="muted" style={{ padding: 24 }}>No requirements or allocations on any active project yet.</div>;
 
   const { months, demandRows, supplyRows, totalDemand, totalSupply, maxDemandCell, span, projectRows, reqsByProject } = model;
@@ -265,7 +285,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   return (
     <div className="po-page">
       <div className="po-head">
-        <h2>Program overview</h2>
+        <h2>Pipeline Overview</h2>
         <span className="muted">All active projects · {fmtFull(span.from)} → {fmtFull(span.to)} · {projectRows.length} project{projectRows.length === 1 ? '' : 's'} · monthly FTE, weekends excluded</span>
         <span className="po-ctrls">
           <span className="btn-group" title="Timescale">
@@ -361,6 +381,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
           value={editProject}
           managers={managers}
           roles={roles}
+          categories={[...new Set(projects.map((p) => p.category).filter(Boolean) as string[])].sort((a, b) => a.localeCompare(b))}
           canSeeRates={canSeeRates}
           onClose={() => setEditProject(null)}
           onSave={(id, patch) => onUpdateProject(id, patch)}

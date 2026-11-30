@@ -20,7 +20,7 @@ interface Props {
   roleOptions: string[]; roleFilter: string | 'all'; setRoleFilter: (v: string | 'all') => void;
   sortMode: 'name' | 'allocDesc' | 'allocAsc'; setSortMode: (v: 'name' | 'allocDesc' | 'allocAsc') => void;
   canEdit: boolean; isAdmin: boolean;
-  onNewAllocation: () => void; onNewLeave: () => void; onNewUnavail: () => void; onManage: () => void;
+  onNewAllocation: () => void; onNewLeave: () => void; onNewUnavail: () => void;
 }
 
 export function Toolbar(p: Props) {
@@ -78,7 +78,6 @@ export function Toolbar(p: Props) {
       </label>
 
       <div className="spacer" />
-      {p.canEdit && <button className="btn" onClick={p.onManage}>Manage</button>}
       {p.canEdit && <button className="btn" onClick={p.onNewUnavail}>+ Time off</button>}
       {p.canEdit && <button className="btn" onClick={p.onNewLeave}>+ Leave</button>}
       {p.canEdit && <button className="btn primary" onClick={p.onNewAllocation}>+ Allocation</button>}

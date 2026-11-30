@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, compareProjects, Engineer, Manager, Project, Role, ROLE_HELP, ROLE_LABELS, Role4, User } from '../lib/api';
 import { parseWorkDays } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
@@ -45,6 +45,12 @@ export function ManageModal(p: Props) {
   const [managers, setManagers] = useState<Manager[]>([]);
   useEffect(() => { if (p.canEdit) api.managers().then(setManagers).catch(() => {}); }, [p.canEdit]);
   const [pManager, setPManager] = useState<number | ''>('');
+  // distinct project categories (for the consistent category dropdowns), always offering the standard few
+  const categories = useMemo(() => {
+    const s = new Set<string>(['Current Projects', 'FUTURE PROSPECTS', 'OVERHEADS']);
+    for (const pr of p.projects) if (pr.category) s.add(pr.category);
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [p.projects]);
 
   const [editProject, setEditProject] = useState<Project | null>(null);
   const [rosterProject, setRosterProject] = useState<Project | null>(null);
@@ -65,6 +71,8 @@ export function ManageModal(p: Props) {
   const [pName, setPName] = useState('');
   const [pPm, setPPm] = useState('');
   const [pCat, setPCat] = useState('Current Projects');
+  const [pNewCat, setPNewCat] = useState(false);
+  const [pBrief, setPBrief] = useState('');
 
   async function run(fn: () => Promise<void>) {
     setBusy(true);
@@ -218,16 +226,28 @@ export function ManageModal(p: Props) {
                 </div>
                 <input type="text" placeholder="Project name *" value={pName} onChange={(ev) => setPName(ev.target.value)} />
                 <div className="row2">
-                  <input type="text" placeholder="Category (e.g. Current Projects)" value={pCat} onChange={(ev) => setPCat(ev.target.value)} />
+                  {pNewCat ? (
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input type="text" autoFocus placeholder="New category name" value={pCat} onChange={(ev) => setPCat(ev.target.value)} />
+                      <button type="button" className="btn" title="Back to the list" onClick={() => { setPNewCat(false); setPCat(categories[0] ?? ''); }}>↩</button>
+                    </div>
+                  ) : (
+                    <select value={pCat} onChange={(ev) => { if (ev.target.value === '__new__') { setPNewCat(true); setPCat(''); } else setPCat(ev.target.value); }} title="Project category">
+                      <option value="">Category…</option>
+                      {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                      <option value="__new__">＋ New category…</option>
+                    </select>
+                  )}
                   <select value={pManager} onChange={(ev) => setPManager(ev.target.value ? Number(ev.target.value) : '')} title="The manager of this project — they'll see everyone assigned to it">
                     <option value="">Project manager (login)…</option>
                     {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                   </select>
                 </div>
+                <textarea rows={2} placeholder="Brief — short summary shown on the pipeline PDF (optional)" value={pBrief} onChange={(ev) => setPBrief(ev.target.value)} />
                 <button className="btn primary" disabled={busy || !pName.trim()}
                   onClick={() => run(async () => {
-                    await p.onAddProject({ job_number: pJob.trim() || undefined, name: pName.trim(), pm: pPm.trim() || undefined, category: pCat.trim() || undefined, manager_id: pManager || null });
-                    setPJob(''); setPName(''); setPPm(''); setPManager('');
+                    await p.onAddProject({ job_number: pJob.trim() || undefined, name: pName.trim(), pm: pPm.trim() || undefined, category: pCat.trim() || undefined, manager_id: pManager || null, brief: pBrief.trim() || undefined });
+                    setPJob(''); setPName(''); setPPm(''); setPManager(''); setPBrief(''); setPNewCat(false);
                   })}>
                   Add project
                 </button>
@@ -391,6 +411,7 @@ export function ManageModal(p: Props) {
           value={editProject}
           managers={managers}
           roles={p.roles}
+          categories={categories}
           canSeeRates={p.canEdit}
           onClose={() => setEditProject(null)}
           onSave={(id, patch) => p.onUpdateProject(id, patch)}

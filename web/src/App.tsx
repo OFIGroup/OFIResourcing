@@ -14,9 +14,10 @@ import { PrintView } from './components/PrintView';
 import { CostsView } from './components/CostsView';
 import { ForecastReport } from './components/ForecastReport';
 import { ProgramOverview } from './components/ProgramOverview';
+import { PipelineReport } from './components/PipelineReport';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.2';
+export const APP_VERSION = '2.3';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -40,6 +41,10 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [rangeStart, setRangeStart] = useState(() => startOfWeek(addDays(todayISO(), -7)));
   const [showWeekends, setShowWeekends] = useState(false);
   const [projectFilter, setProjectFilter] = useState<number | 'all'>('all');
+  // The project the Project demand and Allocation grid views are working on — shared, so picking one in
+  // either view carries to the other. Follows the Timeline's project filter when that is set to a project.
+  const [workProject, setWorkProject] = useState<number | null>(null);
+  useEffect(() => { if (projectFilter !== 'all') setWorkProject(projectFilter); }, [projectFilter]);
   const [engineerFilter, setEngineerFilter] = useState<number | 'all'>('all');
   const [pmFilter, setPmFilter] = useState<string | 'all'>('all');
   const [deptFilter, setDeptFilter] = useState<string | 'all'>('all');
@@ -55,6 +60,8 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [projReqs, setProjReqs] = useState<Requirement[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
+  const [messages, setMessages] = useState<{ id: number; msg: string; time: string }[]>([]);
+  const msgSeq = useRef(0);
 
   const [editAlloc, setEditAlloc] = useState<Partial<Allocation> | null>(null);
   const [editLeave, setEditLeave] = useState<Partial<Leave> | null>(null);
@@ -62,14 +69,23 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [manageOpen, setManageOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [forecastOpen, setForecastOpen] = useState(false);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
 
   const cfg = ZOOMS[zoom];
   const rangeEnd = useMemo(() => addDays(rangeStart, cfg.days), [rangeStart, cfg.days]);
 
+  // Errors go to a persistent messages panel (dismissed manually); success/info is a brief auto-fading toast.
   const flash = useCallback((msg: string, error = false) => {
-    setToast({ msg, error });
-    setTimeout(() => setToast(null), 2600);
+    if (error) {
+      const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setMessages((m) => [{ id: ++msgSeq.current, msg, time }, ...m]);
+    } else {
+      setToast({ msg });
+      setTimeout(() => setToast(null), 2600);
+    }
   }, []);
+  const dismissMessage = useCallback((id: number) => setMessages((m) => m.filter((x) => x.id !== id)), []);
+  const clearMessages = useCallback(() => setMessages([]), []);
 
   const loadStatic = useCallback(() => {
     Promise.all([api.engineers(), api.projects(), api.roles()]).then(([e, p, r]) => { setEngineers(e); setProjects(p); setRoles(r); });
@@ -246,6 +262,8 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   // archived projects are hidden from the working views (selectors, timeline, their allocations) but kept for restore
   const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+  // ignore a remembered project that has since been archived or removed
+  const workProjectId = workProject != null && activeProjects.some((p) => p.id === workProject) ? workProject : null;
   const archivedProjIds = useMemo(() => new Set(projects.filter((p) => p.archived).map((p) => p.id)), [projects]);
   const projectPm = useMemo(() => new Map(projects.map((p) => [p.id, p.pm || ''])), [projects]);
   const pms = useMemo(() => [...new Set(activeProjects.map((p) => p.pm).filter(Boolean) as string[])].sort(), [activeProjects]);
@@ -299,30 +317,32 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
           <button className={view === 'timeline' ? 'active' : ''} onClick={() => setView('timeline')}>Timeline</button>
           <button className={view === 'demand' ? 'active' : ''} onClick={() => setView('demand')}>Project demand</button>
           <button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')}>Allocation grid</button>
-          {canEdit && <button className={view === 'overview' ? 'active' : ''} onClick={() => setView('overview')} title="Program-wide resourcing demand over time">Overview</button>}
-          {canEdit && <button className={view === 'costs' ? 'active' : ''} onClick={() => setView('costs')}>Costs</button>}
+          {canEdit && <button className={view === 'overview' ? 'active' : ''} onClick={() => setView('overview')} title="Pipeline of work — resourcing demand across all projects over time">Pipeline Overview</button>}
         </div>
         <div className="spacer" />
+        {canEdit && <button className="btn" onClick={() => setManageOpen(true)} title="Manage people, projects, roles and users">Manage</button>}
         <button className="btn" onClick={() => setPrintOpen(true)}>Fortnight PDF</button>
-        {canEdit && <button className="btn" onClick={() => setForecastOpen(true)} title="Whole-of-job forecast margin ($), printable">Margin PDF</button>}
+        {canEdit && <button className="btn" onClick={() => setPipelineOpen(true)} title="Current & upcoming projects, with briefs — printable">Pipeline PDF</button>}
         <span className="muted">{user.name} · {ROLE_LABELS[user.role] ?? user.role}{!canEdit && ' (view only)'}</span>
         <button className="btn ghost" onClick={onLogout}>Sign out</button>
       </div>
 
       {view === 'overview' ? (
-        <ProgramOverview engineers={engineers} projects={projects} roles={roles} canSeeRates={canEdit} onUpdateProject={updateProjectFields} onOpenDemand={(id) => { setProjectFilter(id); setView('demand'); }} flash={flash} />
+        <ProgramOverview engineers={engineers} projects={projects} roles={roles} canSeeRates={canEdit} onUpdateProject={updateProjectFields} onOpenDemand={(id) => { setProjectFilter(id); setWorkProject(id); setView('demand'); }} flash={flash} />
       ) : view === 'costs' ? (
         <CostsView from={rangeStart} to={rangeEnd} projects={projects} flash={flash} />
       ) : view === 'grid' ? (
         <GridView
           projects={activeProjects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
-          initialProjectId={projectFilter === 'all' ? null : projectFilter}
+          initialProjectId={workProjectId}
+          onSelectProject={setWorkProject}
           onChanged={() => loadWindow()}
         />
       ) : view === 'demand' ? (
         <Histogram
           projects={activeProjects} engineers={engineers} roles={roles} canEdit={canEdit} flash={flash}
-          initialProjectId={projectFilter === 'all' ? null : projectFilter}
+          initialProjectId={workProjectId}
+          onSelectProject={setWorkProject}
           onProjectChanged={() => { loadWindow(); if (projectFilter !== 'all') api.requirements(projectFilter).then(setProjReqs).catch(() => {}); }}
         />
       ) : (
@@ -342,7 +362,6 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             onNewAllocation={() => setEditAlloc({ percent: 100, start_date: rangeStart, end_date: addDays(rangeStart, 9), project_id: projectFilter === 'all' ? undefined : projectFilter })}
             onNewLeave={() => setEditLeave({ percent: 100, start_date: rangeStart, end_date: rangeStart, type: 'Annual Leave', approval_status: 'Approved' })}
             onNewUnavail={() => setEditUnavail({ percent: 100, start_date: todayISO(), end_date: todayISO(), type: 'Sick' })}
-            onManage={() => setManageOpen(true)}
             isAdmin={isAdmin}
           />
 
@@ -406,7 +425,23 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
       )}
       {printOpen && <PrintView engineers={engineers} projects={projects} onClose={() => setPrintOpen(false)} />}
       {forecastOpen && <ForecastReport projects={projects} onClose={() => setForecastOpen(false)} />}
-      {toast && <div className={`toast ${toast.error ? 'error' : ''}`}>{toast.msg}</div>}
+      {pipelineOpen && <PipelineReport projects={projects} onClose={() => setPipelineOpen(false)} />}
+
+      {messages.length > 0 && (
+        <div className="msg-panel">
+          <div className="msg-panel-head">
+            <span>Messages ({messages.length})</span>
+            {messages.length > 1 && <button className="msg-clear" onClick={clearMessages}>Clear all</button>}
+          </div>
+          {messages.map((m) => (
+            <div className="msg error" key={m.id}>
+              <div className="msg-body"><span className="msg-time">{m.time}</span> {m.msg}</div>
+              <button className="msg-x" onClick={() => dismissMessage(m.id)} title="Dismiss" aria-label="Dismiss message">×</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {toast && <div className="toast">{toast.msg}</div>}
     </div>
   );
 }

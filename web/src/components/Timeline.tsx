@@ -75,7 +75,7 @@ export function Timeline(p: Props) {
   // the next bar pushes that bar onto a new lane (line) instead of overlapping it.
   const LABEL_FONT = '11px "Helvetica Neue", Helvetica, Arial, sans-serif';
   const labelWidth = (a: Allocation) =>
-    textWidth(`${a.percent}%  ${a.job_number ? a.job_number + ' · ' : ''}${a.project_name || ''}${a.task_name ? ' — ' + a.task_name : ''}`, LABEL_FONT) + 14;
+    textWidth(`${a.percent}%  ${a.job_number ? a.job_number + ' · ' : ''}${a.project_name || ''}${a.role ? ' · ' + a.role : ''}${a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}`, LABEL_FONT) + 14;
 
   // Group scheduled allocations by engineer: lanes from the visible set, utilisation from all projects.
   const byEngineer = useMemo(() => {
@@ -474,7 +474,7 @@ export function Timeline(p: Props) {
                           <div
                             className={`alloc ${over ? 'over' : ''} ${dragging ? 'dragging' : ''} ${dragging && draft?.copy ? 'copying' : ''}`}
                             style={{ left, width: w, top: top + 'px', background: color }}
-                            title={`${a.percent}% · ${a.project_name || ''}${a.task_name ? ' — ' + a.task_name : ''}\n${a.start_date} → ${a.end_date}`}
+                            title={`${a.percent}% · ${a.project_name || ''}${a.role ? ' · ' + a.role : ''}${a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}\n${a.start_date} → ${a.end_date}`}
                             onPointerDown={(ev) => beginDrag(ev, a, 'move')}
                             onClick={(ev) => { ev.stopPropagation(); if (!draft) p.onEditAllocation(a); }}
                           >
@@ -487,7 +487,7 @@ export function Timeline(p: Props) {
                           <div className="alloc-labelbox" style={{ left, width: Math.max(0, width - left), top: top + 'px', height: BAR_H + 'px', clipPath: clipRight ? `inset(0 ${clipRight}px 0 0)` : undefined }}>
                             <span className="alloc-label">
                               <span className="pct">{a.percent}%</span>
-                              <span className="lbl">{a.job_number ? a.job_number + ' · ' : ''}{a.project_name}{a.task_name ? ' — ' + a.task_name : ''}</span>
+                              <span className="lbl">{a.job_number ? a.job_number + ' · ' : ''}{a.project_name}{a.role ? ' · ' + a.role : ''}{a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}</span>
                             </span>
                           </div>
                         </Fragment>

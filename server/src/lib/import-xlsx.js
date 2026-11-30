@@ -178,6 +178,14 @@ export function importResourcing(filePath, opts = {}) {
   const extras = parseExtras(filePath);
 
   const tx = db.transaction(() => {
+    // A login can be linked to a resource (users.engineer_id, no cascade). Left in place, that link makes
+    // DELETE FROM engineers fail with "FOREIGN KEY constraint failed". Remember who each login was linked to,
+    // unlink, and re-link to the same person (by name, then email) once the resources are back.
+    const linkedLogins = db.prepare(
+      `SELECT u.id AS user_id, e.name, e.email FROM users u JOIN engineers e ON e.id = u.engineer_id`
+    ).all();
+    db.exec('UPDATE users SET engineer_id = NULL WHERE engineer_id IS NOT NULL');
+
     db.exec('DELETE FROM allocations; DELETE FROM projects; DELETE FROM engineers;');
 
     const insEng = db.prepare(
@@ -400,7 +408,7 @@ export function importResourcing(filePath, opts = {}) {
       }
     }
     if (details && extras.projects) {
-      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=? WHERE id=?`);
+      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=?, brief=? WHERE id=?`);
       for (const r of extras.projects) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project name', 'project', 'name']);
@@ -415,6 +423,7 @@ export function importResourcing(filePath, opts = {}) {
           toISO(rowGet(r, ['hard deadline', 'deadline'])) || null,
           rowGet(r, ['colour', 'color']) || null,
           so != null && Number.isFinite(Number(so)) ? Number(so) : 0,
+          (rowGet(r, ['brief']) || '').toString().trim() || null,
           pid,
         );
         counts.projectsDetailed++;
@@ -430,6 +439,17 @@ export function importResourcing(filePath, opts = {}) {
         ins.run(name, ord != null && Number.isFinite(Number(ord)) ? Number(ord) : i);
         counts.roles++;
       });
+    }
+
+    // re-link logins to their resource now that every resource (and its email) is restored
+    const byName = db.prepare('SELECT id FROM engineers WHERE name = ? COLLATE NOCASE');
+    const byEmail = db.prepare('SELECT id FROM engineers WHERE email = ? COLLATE NOCASE');
+    const relink = db.prepare('UPDATE users SET engineer_id = ? WHERE id = ?');
+    counts.loginsRelinked = 0;
+    counts.loginsUnlinked = 0; // the person they were linked to isn't in the imported file
+    for (const l of linkedLogins) {
+      const hit = byName.get(l.name) || (l.email ? byEmail.get(l.email) : null);
+      if (hit) { relink.run(hit.id, l.user_id); counts.loginsRelinked++; } else counts.loginsUnlinked++;
     }
     return counts;
   });

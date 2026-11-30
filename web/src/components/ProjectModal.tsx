@@ -1,19 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api, Manager, Project, ProjectRate, Role } from '../lib/api';
 
 interface Props {
   value: Project;
   managers?: Manager[];
   roles?: Role[];
+  categories?: string[]; // known project categories, for the dropdown
   canSeeRates?: boolean; // leadership + managers may view/set charge-out rates
   onClose: () => void;
   onSave: (id: number, patch: Partial<Project>) => Promise<void> | void;
 }
 
-export function ProjectModal({ value, managers = [], roles = [], canSeeRates = false, onClose, onSave }: Props) {
+export function ProjectModal({ value, managers = [], roles = [], categories = [], canSeeRates = false, onClose, onSave }: Props) {
   const [p, setP] = useState<Project>({ ...value });
   const set = (k: keyof Project, v: unknown) => setP((prev) => ({ ...prev, [k]: v }));
   const [busy, setBusy] = useState(false);
+
+  // Category is a dropdown of the known categories (keeps them consistent), with an escape hatch to add a new one.
+  const catOptions = useMemo(() => {
+    const s = new Set(categories.filter(Boolean));
+    if (p.category) s.add(p.category);
+    return [...s].sort((a, b) => a.localeCompare(b));
+  }, [categories, p.category]);
+  const [newCat, setNewCat] = useState(false);
 
   // charge-out rates ($/day): keyed by role name, plus '' for the project default
   const [rates, setRates] = useState<Record<string, string>>({});
@@ -50,6 +59,7 @@ export function ProjectModal({ value, managers = [], roles = [], canSeeRates = f
         status: p.status?.toString().trim() || null,
         hard_deadline: p.hard_deadline || null,
         manager_id: p.manager_id ?? null,
+        brief: p.brief?.toString().trim() || null,
       });
       if (canSeeRates) {
         const payload: ProjectRate[] = Object.entries(rates)
@@ -72,12 +82,28 @@ export function ProjectModal({ value, managers = [], roles = [], canSeeRates = f
             </div>
             <div className="field">
               <label>Category</label>
-              <input type="text" value={p.category ?? ''} onChange={(e) => set('category', e.target.value)} placeholder="e.g. Current Projects" />
+              {newCat ? (
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input type="text" autoFocus value={p.category ?? ''} onChange={(e) => set('category', e.target.value)} placeholder="New category name" />
+                  <button type="button" className="btn" title="Back to the list" onClick={() => { setNewCat(false); set('category', catOptions[0] ?? ''); }}>↩</button>
+                </div>
+              ) : (
+                <select value={p.category ?? ''} onChange={(e) => { if (e.target.value === '__new__') { setNewCat(true); set('category', ''); } else set('category', e.target.value); }}>
+                  <option value="">— none —</option>
+                  {catOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+                  <option value="__new__">＋ New category…</option>
+                </select>
+              )}
             </div>
           </div>
           <div className="field">
             <label>Project name / description</label>
             <input type="text" value={p.name ?? ''} onChange={(e) => set('name', e.target.value)} />
+          </div>
+          <div className="field">
+            <label>Brief <span className="muted" style={{ fontWeight: 400 }}>— short summary shown on the pipeline PDF</span></label>
+            <textarea rows={3} value={p.brief ?? ''} onChange={(e) => set('brief', e.target.value)}
+              placeholder="What the project involves — scope, client, key deliverables…" />
           </div>
           <div className="row2">
             <div className="field">
