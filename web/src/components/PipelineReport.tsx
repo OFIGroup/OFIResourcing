@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Allocation, api, Project, Requirement } from '../lib/api';
+import { Allocation, api, isProspect, Project, projectWeight, Requirement } from '../lib/api';
 import { addDays, diffDays, fmtFull, fmtMonth, parseISO, todayISO } from '../lib/dates';
 import { textWidth } from '../lib/measure';
 
@@ -70,7 +70,7 @@ export function PipelineReport({ projects, onClose }: { projects: Project[]; onC
     // pipeline = active projects whose work runs on/after today, earliest-starting first
     const rows = [...span.entries()]
       .filter(([, s]) => s.to >= today)
-      .map(([id, s]) => { const p = activeById.get(id)!; return { id, job_number: p.job_number, name: p.name, pm: p.pm, status: p.status, color: p.color || '#4e79a7', brief: p.brief || '', from: s.from, to: s.to }; })
+      .map(([id, s]) => { const p = activeById.get(id)!; return { id, job_number: p.job_number, name: p.name, pm: p.pm, status: p.status, color: p.color || '#4e79a7', brief: p.brief || '', from: s.from, to: s.to, conf: isProspect(p.category) ? Math.round(projectWeight(p) * 100) : null }; })
       .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : (a.job_number || '~').localeCompare(b.job_number || '~')));
 
     if (!rows.length) return null;
@@ -136,9 +136,10 @@ export function PipelineReport({ projects, onClose }: { projects: Project[]; onC
                 const right = Math.max(left + 0.6, pctOf(model.axisStart, addDays(r.to, 1), model.total));
                 // The name sits on the bar: white where it overlaps the bar, dark where it runs past the end.
                 // It starts at the bar's start, pulled left only as far as needed to stay inside the chart.
-                const text = `${r.job_number ? r.job_number + ' · ' : ''}${r.name}`;
+                const confNote = r.conf != null ? ` · ${r.conf}% confidence` : ''; // future prospects only
+                const text = `${r.job_number ? r.job_number + ' · ' : ''}${r.name}${confNote}`;
                 const labelLeft = `max(0px, min(${left}%, calc(100% - ${Math.ceil(textWidth(text, LABEL_FONT)) + 16}px)))`;
-                const label = <>{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}</>;
+                const label = <>{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{confNote}</>;
                 const paleBar = isLight(r.color); // white text is unreadable on a pale bar — keep the name dark throughout
                 return (
                   <div className="pl-row" key={r.id}>
@@ -164,7 +165,7 @@ export function PipelineReport({ projects, onClose }: { projects: Project[]; onC
                     <span className="pl-swatch" style={{ background: r.color }} />
                     <span className="pl-brief-title">{r.job_number ? <b>{r.job_number} · </b> : null}{r.name}</span>
                     <span className="pl-brief-meta">
-                      {fmtFull(r.from)} – {fmtFull(r.to)}{r.pm ? ` · PM ${r.pm}` : ''}{r.status ? ` · ${r.status}` : ''}
+                      {fmtFull(r.from)} – {fmtFull(r.to)}{r.pm ? ` · PM ${r.pm}` : ''}{r.status ? ` · ${r.status}` : ''}{r.conf != null ? ` · Future prospect, ${r.conf}% confidence` : ''}
                     </span>
                   </div>
                   <div className={`pl-brief-body${r.brief ? '' : ' muted'}`}>

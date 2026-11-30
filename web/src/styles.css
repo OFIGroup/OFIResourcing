@@ -368,6 +368,9 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .hist-reqs-section h3 { margin: 4px 0 2px; font-size: 15px; font-family: var(--font-head); color: var(--ofi-blue); }
 .reqs-head { display: flex; align-items: center; gap: 12px; position: sticky; left: 16px; width: max-content; }
 .bulk-preview { margin-top: 6px; max-height: 260px; overflow: auto; }
+.conf-row { display: flex; align-items: center; gap: 10px; }
+.conf-row input[type=range] { flex: 1 1 auto; accent-color: var(--accent); }
+.conf-val { min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }
 .gp-error { background: var(--over-soft); border: 1px solid var(--over); color: #7a1f1f; border-radius: 6px; padding: 7px 10px; font-size: 12px; }
 .rq-table tr.bulk-bad td { background: var(--over-soft); }
 .rq-gantt { margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 8px; overflow: auto; }
@@ -463,6 +466,8 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .alloc.copying { outline: 2px dashed var(--ofi-gold); }
 .alloc.copying::after { content: '＋ copy'; position: absolute; right: 4px; top: -16px; background: var(--ofi-gold); color: #fff; font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 4px; z-index: 60; }
 .alloc.over { outline: 2px solid var(--over); }
+/* future prospect at less than 100% confidence: striped, so it reads as "not certain" at a glance */
+.alloc.prospect { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.30) 0 6px, transparent 6px 12px); }
 /* Label lives in its own full-width track per bar so it can (a) stick to the left of the
    timeline when the bar starts off-screen and (b) overhang past the bar's right edge. */
 .alloc-labelbox { position: absolute; overflow: visible; pointer-events: none; z-index: 8; display: flex; align-items: center; }

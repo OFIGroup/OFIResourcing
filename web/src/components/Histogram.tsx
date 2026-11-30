@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Allocation, api, compareProjects, Engineer, Leave, Project, Requirement, Role, Unavailability } from '../lib/api';
+import { Allocation, api, compareProjects, Engineer, Leave, Project, projectWeights, Requirement, Role, Unavailability } from '../lib/api';
 import { addDays, diffDays, eachDay, fmtFull, fmtMonth, isoWeekday, isWeekend, parseISO, parseWorkDays, todayISO } from '../lib/dates';
 import { buildAvailability, computeProjectDemand, NO_ROLE } from '../lib/resource';
 import { BulkRequirementsModal } from './BulkRequirementsModal';
@@ -166,14 +166,17 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   // per-engineer daily load (% across ALL projects) so we can judge spare capacity
   const dailyLoad = useMemo(() => {
     const m = new Map<number, Map<string, number>>();
+    const weightOf = projectWeights(projects); // a future prospect loads people at its confidence
     for (const a of allAllocations) {
       if (!a.start_date || !a.end_date) continue;
       let mm = m.get(a.engineer_id);
       if (!mm) { mm = new Map(); m.set(a.engineer_id, mm); }
-      for (let d = a.start_date; d <= a.end_date; d = addDays(d, 1)) mm.set(d, (mm.get(d) || 0) + a.percent);
+      const load = a.percent * weightOf(a.project_id);
+      for (let d = a.start_date; d <= a.end_date; d = addDays(d, 1)) mm.set(d, (mm.get(d) || 0) + load);
     }
+    for (const mm of m.values()) for (const [d, v] of mm) mm.set(d, Math.round(v * 10) / 10); // drop float dust
     return m;
-  }, [allAllocations]);
+  }, [allAllocations, projects]);
 
   // available engineers for a requirement's window. Resources whose discipline matches the
   // requirement's role are flagged so the dropdown can list them first; each group alphabetical.
@@ -705,7 +708,7 @@ function CrewGantt({ allocations, engineers, roleColor, axis, loadByEng, onSelec
           <div className="rqb-row" key={row.id}>
             <div className="rqb-side">
               <button className="crew-name" onClick={() => onSelect(row.id)} title="See everything this resource is allocated to">{row.name}</button>
-              <span className="spark" title={`peak load ${peakLoad}% (all projects)`}>
+              <span className="spark" title={`peak load ${Math.round(peakLoad)}% (all projects)`}>
                 {peaks.map((v, i) => <span key={i} className={`s ${v > 100 ? 'over' : v === 100 ? 'full' : ''}`} style={{ width: sparkBarW + 'px', height: Math.max(2, Math.min(14, (v / 100) * 14)) + 'px' }} />)}
               </span>
               <div className="muted" style={{ fontSize: 11 }}>{onProject}</div>
@@ -740,9 +743,10 @@ function CrewMemberModal({ engineerId, engineers, allocations, projects, current
   const mine = allocations.filter((a) => a.engineer_id === engineerId && a.start_date && a.end_date)
     .slice().sort((a, b) => (a.start_date! < b.start_date! ? -1 : 1));
 
+  const weightOf = projectWeights(projects); // a future prospect loads people at its confidence
   const dayLoad = new Map<string, number>();
-  for (const a of mine) for (let d = a.start_date!; d <= a.end_date!; d = addDays(d, 1)) dayLoad.set(d, (dayLoad.get(d) || 0) + a.percent);
-  const peak = Math.max(0, ...dayLoad.values());
+  for (const a of mine) { const load = a.percent * weightOf(a.project_id); for (let d = a.start_date!; d <= a.end_date!; d = addDays(d, 1)) dayLoad.set(d, (dayLoad.get(d) || 0) + load); }
+  const peak = Math.round(Math.max(0, ...dayLoad.values()) * 10) / 10;
 
   let chart = <div className="muted">No allocations on any project.</div>;
   if (mine.length) {
@@ -786,7 +790,7 @@ function CrewMemberModal({ engineerId, engineers, allocations, projects, current
       <div className="modal" style={{ width: 860 }} onMouseDown={(e) => e.stopPropagation()}>
         <h2>{name} — all allocations</h2>
         <div className="body">
-          <div className="hint">Everything {name} is booked on, across all projects. Peak concurrent load: <b style={{ color: peak > 100 ? 'var(--over)' : 'inherit' }}>{peak}%</b>{peak > 100 ? ' — over-allocated' : ''}. The current project is outlined.</div>
+          <div className="hint">Everything {name} is booked on, across all projects. Peak concurrent load: <b style={{ color: peak > 100 ? 'var(--over)' : 'inherit' }}>{Math.round(peak)}%</b>{peak > 100 ? ' — over-allocated' : ''}. The current project is outlined.</div>
           {chart}
           <div className="cm-list">
             {[...byProj.entries()].map(([pid, allocs]) => { const p = projById.get(pid); return (

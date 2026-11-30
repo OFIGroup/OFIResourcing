@@ -177,6 +177,8 @@ export function initSchema() {
   ensureColumn('allocations', 'role', 'role TEXT');
   ensureColumn('projects', 'archived', 'archived INTEGER NOT NULL DEFAULT 0');
   ensureColumn('projects', 'brief', 'brief TEXT');  // short description of the project, shown on the pipeline PDF
+  // how likely a FUTURE PROSPECTS project is to go ahead (0–100); its allocations count toward load at this weight
+  ensureColumn('projects', 'confidence', 'confidence INTEGER NOT NULL DEFAULT 100');
   ensureColumn('users', 'engineer_id', 'engineer_id INTEGER REFERENCES engineers(id)'); // link a login to their resource record
   ensureColumn('projects', 'manager_id', 'manager_id INTEGER REFERENCES users(id)');    // the user who manages the project
   ensureColumn('engineers', 'cost_rate', 'cost_rate REAL NOT NULL DEFAULT 0');          // internal cost ($/day)

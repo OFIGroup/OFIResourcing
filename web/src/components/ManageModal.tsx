@@ -396,7 +396,13 @@ export function ManageModal(p: Props) {
                   if (!f) return;
                   if (!confirm('Import will REPLACE resources, projects and allocations (and any Leave / Unavailability / Requirements sheets in the file). Continue?')) return;
                   setBusy(true);
-                  try { const r = await api.importWorkbook(f, importDetails); p.flash(`Imported ${r.allocations} allocations, ${r.requirements ?? 0} requirements, ${r.roles ?? 0} roles`); loadUsers(); p.onReload(); p.onClose(); }
+                  try {
+                    const r = await api.importWorkbook(f, importDetails);
+                    p.flash(`Imported ${r.allocations} allocations, ${r.requirements ?? 0} requirements, ${r.roles ?? 0} roles`);
+                    // rows on the detail sheets whose project couldn't be identified are skipped, not guessed — say so, and keep it on screen
+                    if (r.detailRowsUnmatched) p.flash(`Import: ${r.detailRowsUnmatched} row${r.detailRowsUnmatched === 1 ? '' : 's'} on the detail sheets (Requirements, Projects, Rates, Rosters, Delays) were skipped because the project couldn't be matched to the schedule sheet — the job number or name differs between sheets: ${(r.unmatchedProjects || []).join('; ')}`, true);
+                    loadUsers(); p.onReload(); p.onClose();
+                  }
                   catch (e) { p.flash((e as Error).message, true); }
                   finally { setBusy(false); }
                 }} />

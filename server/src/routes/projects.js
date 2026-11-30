@@ -6,6 +6,12 @@ import { applyRoster, populateMembers } from '../lib/roster.js';
 
 export const projectsRouter = Router();
 
+// confidence is a whole percentage 0–100; anything missing or unreadable means "certain" (100)
+const clampConfidence = (v) => {
+  const n = Number(v);
+  return v === null || v === undefined || v === '' || !Number.isFinite(n) ? 100 : Math.max(0, Math.min(100, Math.round(n)));
+};
+
 projectsRouter.get('/', requireAuth, (req, res) => {
   const rows = db.prepare('SELECT * FROM projects ORDER BY category, sort_order, name').all();
   const vis = visibleProjectIds(req.user); // employees → only projects they're allocated to
@@ -13,23 +19,23 @@ projectsRouter.get('/', requireAuth, (req, res) => {
 });
 
 projectsRouter.post('/', requireEditor, (req, res) => {
-  const { job_number, name, pm, site, category, status, hard_deadline, color, manager_id, brief } = req.body || {};
+  const { job_number, name, pm, site, category, status, hard_deadline, color, manager_id, brief, confidence } = req.body || {};
   if (!name) return res.status(400).json({ error: 'name required' });
   const maxOrder = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM projects').get().m;
   const info = db
-    .prepare(`INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order, manager_id, brief)
-              VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+    .prepare(`INSERT INTO projects(job_number, name, pm, site, category, status, hard_deadline, color, sort_order, manager_id, brief, confidence)
+              VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(job_number || null, name, pm || null, site || null, category || null, status || null,
-         hard_deadline || null, color || '#59a14f', maxOrder + 1, manager_id || null, brief || null);
+         hard_deadline || null, color || '#59a14f', maxOrder + 1, manager_id || null, brief || null, clampConfidence(confidence));
   res.json(db.prepare('SELECT * FROM projects WHERE id = ?').get(info.lastInsertRowid));
 });
 
 projectsRouter.patch('/:id', requireEditor, (req, res) => {
-  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived', 'manager_id', 'brief'];
+  const fields = ['job_number', 'name', 'pm', 'site', 'category', 'status', 'hard_deadline', 'color', 'sort_order', 'archived', 'manager_id', 'brief', 'confidence'];
   const sets = [];
   const vals = [];
   for (const f of fields) {
-    if (f in (req.body || {})) { sets.push(`${f} = ?`); vals.push(req.body[f]); }
+    if (f in (req.body || {})) { sets.push(`${f} = ?`); vals.push(f === 'confidence' ? clampConfidence(req.body[f]) : req.body[f]); }
   }
   if (!sets.length) return res.status(400).json({ error: 'nothing to update' });
   vals.push(req.params.id);

@@ -136,8 +136,8 @@ export function buildWorkbook() {
   appendSheet(wb, 'Resources', engRows, [], []);
 
   // ---- Projects (full detail incl. colour/category/deadline) ----
-  const projRows = [['Job Number', 'Project Name', 'PM', 'Site / Client', 'Category', 'Status', 'Hard Deadline', 'Colour', 'Sort Order', 'Brief']];
-  for (const p of projects) projRows.push([p.job_number, p.name, p.pm, p.site, p.category, p.status, p.hard_deadline ? serial(p.hard_deadline) : null, p.color, p.sort_order, p.brief || null]);
+  const projRows = [['Job Number', 'Project Name', 'PM', 'Site / Client', 'Category', 'Status', 'Hard Deadline', 'Colour', 'Sort Order', 'Brief', 'Confidence %']];
+  for (const p of projects) projRows.push([p.job_number, p.name, p.pm, p.site, p.category, p.status, p.hard_deadline ? serial(p.hard_deadline) : null, p.color, p.sort_order, p.brief || null, p.confidence ?? 100]);
   appendSheet(wb, 'Projects', projRows, [6], []);
 
   // ---- Roles (the managed list) ----

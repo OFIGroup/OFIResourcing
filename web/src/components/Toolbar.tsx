@@ -2,10 +2,12 @@ import { addDays, fmtFull, startOfWeek, todayISO } from '../lib/dates';
 import { compareProjects, Engineer, Project } from '../lib/api';
 
 export type ZoomKey = 'day' | 'week' | 'month';
-export const ZOOMS: Record<ZoomKey, { px: number; days: number; label: string }> = {
-  day: { px: 34, days: 56, label: 'Day' },
-  week: { px: 13, days: 168, label: 'Week' },
-  month: { px: 5, days: 366, label: 'Month' },
+// days = the base window (what Prev/Next step by and what the Free/Full/Over badges summarise);
+// maxDays = how far the timeline may grow to the right as it is scrolled.
+export const ZOOMS: Record<ZoomKey, { px: number; days: number; maxDays: number; label: string }> = {
+  day: { px: 34, days: 56, maxDays: 1096, label: 'Day' },      // up to ~3 years
+  week: { px: 13, days: 168, maxDays: 1827, label: 'Week' },   // up to ~5 years
+  month: { px: 5, days: 366, maxDays: 3653, label: 'Month' },  // up to ~10 years
 };
 
 interface Props {

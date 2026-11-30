@@ -42,6 +42,18 @@ export interface Project {
   id: number; job_number: string | null; name: string; pm: string | null; site: string | null;
   category: string | null; status: string | null; hard_deadline: string | null; color: string | null; sort_order: number;
   archived?: number; manager_id?: number | null; brief?: string | null;
+  confidence?: number; // 0–100: how likely a FUTURE PROSPECTS project is to go ahead (ignored for other categories)
+}
+
+// A "future prospect" is work that isn't won yet. Its allocations and requirements count toward resource
+// loading at the project's confidence (a 100% allocation on a 40%-confidence prospect counts as 40%).
+export const isProspect = (category: string | null | undefined) => /prospect/i.test(category || '');
+export const projectWeight = (p: Pick<Project, 'category' | 'confidence'>) =>
+  (isProspect(p.category) ? Math.max(0, Math.min(100, p.confidence ?? 100)) / 100 : 1);
+/** project id → loading weight (1 for everything that isn't a prospect, or isn't in the list) */
+export function projectWeights(projects: Project[]): (projectId: number) => number {
+  const m = new Map(projects.map((p) => [p.id, projectWeight(p)]));
+  return (id) => m.get(id) ?? 1;
 }
 export interface Allocation {
   id: number; engineer_id: number; project_id: number; task_name: string | null; role: string | null;
@@ -194,6 +206,6 @@ export const api = {
     fd.append('file', file);
     const res = await fetch(`/api/import?details=${details ? '1' : '0'}`, { method: 'POST', headers: token ? { Authorization: `Bearer ${token}` } : {}, body: fd });
     if (!res.ok) { let m = 'Import failed'; try { m = (await res.json()).error || m; } catch { /* ignore */ } throw new Error(m); }
-    return res.json() as Promise<Record<string, number>>;
+    return res.json() as Promise<Record<string, number> & { unmatchedProjects?: string[] }>;
   },
 };

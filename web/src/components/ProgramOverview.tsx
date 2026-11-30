@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type Ref } from 'react';
-import { Allocation, api, Engineer, Manager, Project, Requirement, Role } from '../lib/api';
+import { Allocation, api, Engineer, isProspect, Manager, Project, projectWeight, projectWeights, Requirement, Role } from '../lib/api';
 import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, todayISO } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
 import { textWidth } from '../lib/measure';
@@ -39,7 +39,10 @@ const SIDE = 200;    // left label column
 const MONTH_W = 54;  // px per month column
 const SUM_W = 64;    // Σ total column
 
-interface GanttRow { id: number; job_number: string | null; name: string; color: string; from: string; to: string; }
+// shown after a future prospect's name on its bar
+const confNote = (r: { conf: number | null }) => (r.conf != null ? ` · ${r.conf}% confidence` : '');
+
+interface GanttRow { id: number; job_number: string | null; name: string; color: string; from: string; to: string; conf: number | null; /* confidence %, future prospects only */ }
 
 // Portfolio Gantt on the SAME month geometry as the matrix: each bar is positioned by month-fraction so
 // its edges land on the month columns below. Clicking a project expands its own requirement bars beneath
@@ -66,7 +69,7 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
   // label stays readable (overhanging in dark text) while any of its bar is on screen, then leaves with it.
   const labelTrackW = (r: GanttRow) => {
     const barW = Math.max(4, xT(addDays(r.to, 1)) - xT(r.from));
-    const textW = textWidth(`${r.job_number ? r.job_number + ' · ' : ''}${r.name}`, PLABEL_FONT) + 18;
+    const textW = textWidth(`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${confNote(r)}`, PLABEL_FONT) + 18;
     return Math.max(0, Math.min(rowW - SIDE - xT(r.from), barW + textW));
   };
   return (
@@ -100,12 +103,12 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
                     (as on the Timeline). It is drawn twice in the same place: dark underneath, and white inside
                     the bar (which clips it) — so text is white on the bar and dark where it runs past the end. */}
                 <div className="pg-labelbox" style={{ left: SIDE + xT(r.from), width: labelTrackW(r) }}>
-                  <span className="pg-plabel dark">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}</span>
+                  <span className="pg-plabel dark">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{confNote(r)}</span>
                 </div>
                 <div className="pg-bar pg-pbar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
-                  title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}`}>
+                  title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}${r.conf != null ? `\nFuture prospect — its FTE is counted at ${r.conf}%` : ''}`}>
                   <div className="pg-ptrack" style={{ width: labelTrackW(r) }}>
-                    <span className="pg-plabel">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}</span>
+                    <span className="pg-plabel">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{confNote(r)}</span>
                   </div>
                 </div>
               </div>
@@ -199,8 +202,10 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     };
     for (const r of R) grow(r.project_id, r.start_date, r.end_date);
     for (const a of A) grow(a.project_id, a.start_date!, a.end_date!);
+    // future prospects count toward demand and committed FTE at their confidence
+    const weightOf = projectWeights(projects);
     const projectRows = [...pspan.entries()]
-      .map(([id, s]) => { const p = projById.get(id)!; return { id, job_number: p.job_number, name: p.name, color: p.color || '#4e79a7', from: s.from, to: s.to }; })
+      .map(([id, s]) => { const p = projById.get(id)!; return { id, job_number: p.job_number, name: p.name, color: p.color || '#4e79a7', from: s.from, to: s.to, conf: isProspect(p.category) ? Math.round(projectWeight(p) * 100) : null }; })
       .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : (a.job_number || '~').localeCompare(b.job_number || '~')));
 
     // requirements grouped per project (its own demand), for the expandable Gantt rows
@@ -222,7 +227,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       for (const d of eachDay(r.start_date, r.end_date)) {
         if (isWeekend(d)) continue;
         const i = idx.get(d.slice(0, 7)); if (i === undefined) continue;
-        row[i] += r.required_fte;
+        row[i] += r.required_fte * weightOf(r.project_id);
       }
     }
     // supply: engineer → per-month summed committed FTE (×working days)
@@ -232,7 +237,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       for (const d of eachDay(a.start_date!, a.end_date!)) {
         if (isWeekend(d)) continue;
         const i = idx.get(d.slice(0, 7)); if (i === undefined) continue;
-        row[i] += a.percent / 100;
+        row[i] += (a.percent / 100) * weightOf(a.project_id);
       }
     }
     // divide every cell by its month's working-day count → average FTE for the month
@@ -373,7 +378,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(31,99,167,0.6)' }} /> required FTE (deeper = more)</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(89,161,79,0.5)' }} /> committed ≤ 1 FTE</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(200,50,50,0.7)' }} /> over-allocated (&gt; 1 FTE)</span>
-        <span className="muted">Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span.</span>
+        <span className="muted">Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. Future prospects are counted at their confidence %.</span>
       </div>
 
       {editProject && (

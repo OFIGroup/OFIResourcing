@@ -249,15 +249,38 @@ export function importResourcing(filePath, opts = {}) {
       engId.set(name, info.lastInsertRowid);
       return info.lastInsertRowid;
     };
-    const jobToId = new Map();
-    const nameToId = new Map();
+    const jobToIds = new Map();   // job number → every project with that number
+    const nameToIds = new Map();  // name → every project with that name
+    const jobNameToId = new Map();
+    const push = (m, k, id) => { if (!m.has(k)) m.set(k, []); m.get(k).push(id); };
     data.projects.forEach((p) => {
       const id = projId.get(p.key);
-      if (p.job_number) jobToId.set(String(p.job_number), id);
-      nameToId.set(p.name, id);
+      if (p.job_number) push(jobToIds, String(p.job_number), id);
+      push(nameToIds, p.name, id);
+      jobNameToId.set(`${p.job_number || ''}|${p.name}`, id);
     });
+    const counts = { scheduled, leave: 0, unavailability: 0, requirements: 0, resourcesDetailed: 0, projectsDetailed: 0, roles: 0, delays: 0, detailRowsUnmatched: 0, unmatchedProjects: [] };
 
-    const counts = { scheduled, leave: 0, unavailability: 0, requirements: 0, resourcesDetailed: 0, projectsDetailed: 0, roles: 0, delays: 0 };
+    // Which project a detail-sheet row (Requirements, Projects, Project Rates, Rosters, Delays) belongs to.
+    // Several projects can share a job number (TBA, XXXX, one job split into stages), so the match is on job
+    // number AND name. If that fails — the number or name was changed on the schedule sheet but not here — a
+    // fallback is accepted ONLY when it points at exactly one project (the name is unique, or the number is).
+    // Otherwise the row is skipped and reported: never guess between projects that share a number or name.
+    const resolveProject = (job, pname) => {
+      const j = job == null ? '' : (typeof job === 'number' ? String(Math.round(job)) : String(job).trim());
+      const n = pname == null ? '' : String(pname).trim();
+      if (!j && !n) return null;
+      const exact = jobNameToId.get(`${j}|${n}`);
+      if (exact) return exact;
+      const byName = n && nameToIds.get(n)?.length === 1 ? nameToIds.get(n)[0] : null;
+      const byJob = j && jobToIds.get(j)?.length === 1 ? jobToIds.get(j)[0] : null;
+      if (byName && byJob && byName !== byJob) { /* number and name point at two different projects */ }
+      else if (byName || byJob) return byName || byJob;
+      counts.detailRowsUnmatched++;
+      const label = `${j ? j + ' · ' : ''}${n}`;
+      if (!counts.unmatchedProjects.includes(label) && counts.unmatchedProjects.length < 10) counts.unmatchedProjects.push(label);
+      return null;
+    };
 
     if (extras.leave) {
       db.exec('DELETE FROM leave');
@@ -296,7 +319,7 @@ export function importResourcing(filePath, opts = {}) {
       for (const r of extras.requirements) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project', 'project name']);
-        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const pid = resolveProject(job, pname);
         const s = toISO(rowGet(r, ['start date', 'start']));
         const e = toISO(rowGet(r, ['end date', 'finish', 'end']));
         if (!pid || !s || !e) continue;
@@ -313,7 +336,7 @@ export function importResourcing(filePath, opts = {}) {
       for (const d of extras.delays) {
         const job = rowGet(d, ['job number', 'job']);
         const pname = rowGet(d, ['project', 'project name']);
-        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const pid = resolveProject(job, pname);
         const from = toISO(rowGet(d, ['from date', 'from', 'date']));
         const days = Math.trunc(Number(rowGet(d, ['days'])) || 0);
         if (!pid || !from || !days) continue;
@@ -365,7 +388,7 @@ export function importResourcing(filePath, opts = {}) {
       for (const r of extras.projectRates) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project', 'project name']);
-        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const pid = resolveProject(job, pname);
         if (!pid) continue;
         let role = (rowGet(r, ['role']) || '').toString().trim();
         if (role.toLowerCase() === '(default)') role = '';
@@ -380,7 +403,7 @@ export function importResourcing(filePath, opts = {}) {
       for (const r of extras.rosters) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project', 'project name']);
-        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const pid = resolveProject(job, pname);
         const anchor = toISO(rowGet(r, ['anchor date', 'anchor']));
         const cycleWeeks = Math.max(1, Math.trunc(Number(rowGet(r, ['cycle weeks', 'cycle_weeks']))) || 0);
         let onDays = (rowGet(r, ['on days', 'on_days']) || '').toString().replace(/[^01]/g, '');
@@ -396,7 +419,7 @@ export function importResourcing(filePath, opts = {}) {
         for (const m of extras.rosterMembers) {
           const job = rowGet(m, ['job number', 'job']);
           const pname = rowGet(m, ['project', 'project name']);
-          const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+          const pid = resolveProject(job, pname);
           const rid = pid && rosterIdByProj.get(pid);
           const eid = ensureEng((rowGet(m, ['resource', 'name', 'employee name', 'engineer']) || '').toString().trim());
           if (!rid || !eid) continue;
@@ -408,11 +431,11 @@ export function importResourcing(filePath, opts = {}) {
       }
     }
     if (details && extras.projects) {
-      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=?, brief=? WHERE id=?`);
+      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=?, brief=?, confidence=? WHERE id=?`);
       for (const r of extras.projects) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project name', 'project', 'name']);
-        const pid = (job != null && jobToId.get(String(job))) || (pname && nameToId.get(String(pname).trim())) || null;
+        const pid = resolveProject(job, pname);
         if (!pid) continue;
         const so = rowGet(r, ['sort order', 'order']);
         upd.run(
@@ -424,6 +447,7 @@ export function importResourcing(filePath, opts = {}) {
           rowGet(r, ['colour', 'color']) || null,
           so != null && Number.isFinite(Number(so)) ? Number(so) : 0,
           (rowGet(r, ['brief']) || '').toString().trim() || null,
+          (() => { const c = rowGet(r, ['confidence %', 'confidence']); const n = Number(c); return c === null || c === '' || !Number.isFinite(n) ? 100 : Math.max(0, Math.min(100, Math.round(n))); })(),
           pid,
         );
         counts.projectsDetailed++;

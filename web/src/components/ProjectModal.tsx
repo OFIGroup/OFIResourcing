@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, Manager, Project, ProjectRate, Role } from '../lib/api';
+import { api, isProspect, Manager, Project, ProjectRate, Role } from '../lib/api';
 
 interface Props {
   value: Project;
@@ -60,6 +60,7 @@ export function ProjectModal({ value, managers = [], roles = [], categories = []
         hard_deadline: p.hard_deadline || null,
         manager_id: p.manager_id ?? null,
         brief: p.brief?.toString().trim() || null,
+        confidence: Math.max(0, Math.min(100, Math.round(Number(p.confidence ?? 100)) || 0)),
       });
       if (canSeeRates) {
         const payload: ProjectRate[] = Object.entries(rates)
@@ -96,6 +97,18 @@ export function ProjectModal({ value, managers = [], roles = [], categories = []
               )}
             </div>
           </div>
+          {isProspect(p.category) && (
+            <div className="field">
+              <label>Confidence <span className="muted" style={{ fontWeight: 400 }}>— how likely this prospect is to go ahead</span></label>
+              <div className="conf-row">
+                <input type="range" min={0} max={100} step={5} value={p.confidence ?? 100} onChange={(e) => set('confidence', Number(e.target.value))} />
+                <b className="conf-val">{p.confidence ?? 100}%</b>
+              </div>
+              <span className="muted" style={{ fontSize: 12 }}>
+                Resources on this project are loaded at this percentage — e.g. a 100% allocation counts as {p.confidence ?? 100}% of their time.
+              </span>
+            </div>
+          )}
           <div className="field">
             <label>Project name / description</label>
             <input type="text" value={p.name ?? ''} onChange={(e) => set('name', e.target.value)} />

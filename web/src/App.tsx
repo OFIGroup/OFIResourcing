@@ -17,7 +17,7 @@ import { ProgramOverview } from './components/ProgramOverview';
 import { PipelineReport } from './components/PipelineReport';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.3';
+export const APP_VERSION = '2.4';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -72,7 +72,15 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [pipelineOpen, setPipelineOpen] = useState(false);
 
   const cfg = ZOOMS[zoom];
-  const rangeEnd = useMemo(() => addDays(rangeStart, cfg.days), [rangeStart, cfg.days]);
+  // The timeline grows to the right as it is scrolled: `shownDays` is how many days it has grown to (kept across
+  // zoom changes so the same dates stay reachable), never less than the zoom's base window nor more than its cap.
+  const [shownDays, setShownDays] = useState(0);
+  const viewDays = Math.min(cfg.maxDays, Math.max(cfg.days, shownDays));
+  const extendTimeline = useCallback(() => setShownDays((d) => {
+    const z = ZOOMS[zoom];
+    return Math.min(z.maxDays, Math.max(z.days, d) + z.days);
+  }), [zoom]);
+  const rangeEnd = useMemo(() => addDays(rangeStart, viewDays), [rangeStart, viewDays]);
 
   // Errors go to a persistent messages panel (dismissed manually); success/info is a brief auto-fading toast.
   const flash = useCallback((msg: string, error = false) => {
@@ -378,7 +386,9 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
             roleFilter={roleFilter}
             sortMode={sortMode}
             rangeStart={rangeStart}
-            rangeDays={cfg.days}
+            rangeDays={viewDays}
+            statDays={cfg.days}
+            onExtend={extendTimeline}
             pxPerDay={cfg.px}
             showWeekends={showWeekends}
             canEdit={canEdit}

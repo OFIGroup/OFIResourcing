@@ -1,5 +1,5 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
-import { Allocation, Engineer, Leave, Project, Requirement, Unavailability } from '../lib/api';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Allocation, Engineer, Leave, Project, projectWeights, Requirement, Unavailability } from '../lib/api';
 import { addDays, diffDays, fmtDay, fmtDow, fmtFull, fmtMonth, isWeekend, isWorkingDay, parseWorkDays, startOfWeek, todayISO } from '../lib/dates';
 import { buildAvailability, computeProjectDemand, DemandDay, NO_ROLE } from '../lib/resource';
 import { textWidth } from '../lib/measure';
@@ -17,7 +17,9 @@ interface Props {
   roleFilter: string | 'all';         // when a role is filtered, the demand row reflects only that role
   sortMode: 'name' | 'allocDesc' | 'allocAsc';  // row order: name, or by peak allocation (name tiebreak)
   rangeStart: string;
-  rangeDays: number;
+  rangeDays: number;                  // days drawn — grows as the timeline is scrolled right
+  statDays: number;                   // the zoom's base window: what the badges / sparkline / allocation sort summarise
+  onExtend?: () => void;              // ask the parent for more days (scrolled near the right-hand end)
   pxPerDay: number;
   showWeekends: boolean;
   canEdit: boolean;
@@ -55,6 +57,34 @@ export function Timeline(p: Props) {
   const columns = useMemo(() => Array.from({ length: rangeDays }, (_, i) => addDays(rangeStart, i)), [rangeStart, rangeDays]);
   const width = rangeDays * pxPerDay;
   const today = todayISO();
+  // The Free/Full/Over badge, sparkline and "% allocation" sort describe the zoom's base window from the range
+  // start — not the extra days added by scrolling — so rows don't re-badge or re-sort as the timeline grows.
+  const statEnd = addDays(rangeStart, Math.min(rangeDays, p.statDays) - 1);
+
+  // Grow to the right "continuously": whenever the view is within EXTEND_WITHIN px of the right-hand end
+  // (scrolling, a wide window, or right after a previous extension) ask the parent for another stretch.
+  const EXTEND_WITHIN = 600;
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const onExtendRef = useRef(p.onExtend);
+  onExtendRef.current = p.onExtend;
+  // Measured against the grid's own right edge — not scrollWidth, which long bars overflowing the grid inflate.
+  const gridRightRef = useRef(0);
+  gridRightRef.current = 220 /* name column */ + width;
+  const maybeExtend = () => {
+    const el = wrapRef.current;
+    if (el && el.scrollLeft + el.clientWidth >= gridRightRef.current - EXTEND_WITHIN) onExtendRef.current?.();
+  };
+  // changing zoom keeps the same date at the left edge (rather than the same pixel offset)
+  const prevPx = useRef(pxPerDay);
+  useLayoutEffect(() => {
+    const el = wrapRef.current;
+    if (el && prevPx.current !== pxPerDay) el.scrollLeft = (el.scrollLeft / prevPx.current) * pxPerDay;
+    prevPx.current = pxPerDay;
+  }, [pxPerDay]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { maybeExtend(); }, [rangeDays, pxPerDay]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { window.addEventListener('resize', maybeExtend); return () => window.removeEventListener('resize', maybeExtend); }, []);
 
   const dragRef = useRef<DragSession | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -74,8 +104,13 @@ export function Timeline(p: Props) {
   // estimated rendered width (px) of an allocation's label, so a long label that overruns
   // the next bar pushes that bar onto a new lane (line) instead of overlapping it.
   const LABEL_FONT = '11px "Helvetica Neue", Helvetica, Arial, sans-serif';
+  // shown after the % on a prospect's bar: what the allocation actually counts as once weighted by confidence
+  const countsNote = (a: Allocation) => (weightOf(a.project_id) < 1 ? ` (counts ${Math.round(a.percent * weightOf(a.project_id))}%)` : '');
   const labelWidth = (a: Allocation) =>
-    textWidth(`${a.percent}%  ${a.job_number ? a.job_number + ' · ' : ''}${a.project_name || ''}${a.role ? ' · ' + a.role : ''}${a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}`, LABEL_FONT) + 14;
+    textWidth(`${a.percent}%${countsNote(a)}  ${a.job_number ? a.job_number + ' · ' : ''}${a.project_name || ''}${a.role ? ' · ' + a.role : ''}${a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}`, LABEL_FONT) + 14;
+
+  // loading weight per project: 1, or a future prospect's confidence
+  const weightOf = useMemo(() => projectWeights(p.projects), [p.projects]);
 
   // Group scheduled allocations by engineer: lanes from the visible set, utilisation from all projects.
   const byEngineer = useMemo(() => {
@@ -109,12 +144,16 @@ export function Timeline(p: Props) {
       if (!bucket) continue;
       const s = a.start_date > rangeStart ? a.start_date : rangeStart;
       const en = a.end_date < rangeEnd ? a.end_date : rangeEnd;
+      // a future prospect only loads the person at its confidence (100% on a 40%-confidence prospect = 40%)
+      const load = a.percent * weightOf(a.project_id);
       for (let d = s; d <= en; d = addDays(d, 1)) {
-        bucket.util.set(d, (bucket.util.get(d) || 0) + a.percent);
+        bucket.util.set(d, (bucket.util.get(d) || 0) + load);
       }
     }
+    // weighted sums can carry float dust (e.g. 100.00000000000001) — round so "> 100" means genuinely over
+    for (const b of map.values()) for (const [d, v] of b.util) b.util.set(d, Math.round(v * 10) / 10);
     return map;
-  }, [p.engineers, effective, effectiveAll, rangeStart, columns]);
+  }, [p.engineers, effective, effectiveAll, rangeStart, columns, weightOf]);
 
   // peak load per engineer over the visible window (drives the "% allocation" sort)
   const engineerPeak = useMemo(() => {
@@ -122,11 +161,11 @@ export function Timeline(p: Props) {
     for (const e of p.engineers) {
       let mx = 0;
       const util = byEngineer.get(e.id)?.util;
-      if (util) for (const v of util.values()) if (v > mx) mx = v;
+      if (util) for (const [d, v] of util) if (d <= statEnd && v > mx) mx = v;
       m.set(e.id, mx);
     }
     return m;
-  }, [p.engineers, byEngineer]);
+  }, [p.engineers, byEngineer, statEnd]);
 
   // rows sorted by name (default), or by peak allocation with name as the tiebreaker
   const sortedEngineers = useMemo(() => {
@@ -298,17 +337,16 @@ export function Timeline(p: Props) {
   const sparkWeeks = useMemo(() => {
     const weeks: string[] = [];
     let w = startOfWeek(rangeStart);
-    const end = columns[columns.length - 1];
-    while (w <= end) { weeks.push(w); w = addDays(w, 7); }
+    while (w <= statEnd) { weeks.push(w); w = addDays(w, 7); }
     return weeks;
-  }, [rangeStart, columns]);
+  }, [rangeStart, statEnd]);
 
   // keep the sparkline within the name column regardless of how many weeks are in view
   const sparkBarW = Math.max(1, Math.min(4, Math.floor(150 / Math.max(1, sparkWeeks.length))));
 
   const NAME_W = 220;
   return (
-    <div className="timeline-wrap">
+    <div className="timeline-wrap" ref={wrapRef} onScroll={maybeExtend}>
       <div className="timeline" style={{ width: NAME_W + width + 'px' }}>
         {/* sticky header */}
         <div className="tl-header" style={{ display: 'flex', width: NAME_W + width + 'px' }}>
@@ -390,10 +428,10 @@ export function Timeline(p: Props) {
                   </div>
                   {e.role_title ? <div className="role-sub">{e.role_title}</div> : null}
                   <div className="meta">
-                    <span className={`badge ${status}`}>{status === 'over' ? `Over ${overallPeak}%` : status === 'full' ? 'Full' : 'Free'}</span>
+                    <span className={`badge ${status}`}>{status === 'over' ? `Over ${Math.round(overallPeak)}%` : status === 'full' ? 'Full' : 'Free'}</span>
                     <span className="spark">
                       {peak.map((v, i) => (
-                        <span key={i} className={`s ${v > 100 ? 'over' : v === 100 ? 'full' : ''}`} style={{ width: sparkBarW + 'px', height: Math.max(2, Math.min(16, (v / 100) * 16)) + 'px' }} title={`wk peak: ${v}%`} />
+                        <span key={i} className={`s ${v > 100 ? 'over' : v === 100 ? 'full' : ''}`} style={{ width: sparkBarW + 'px', height: Math.max(2, Math.min(16, (v / 100) * 16)) + 'px' }} title={`wk peak: ${Math.round(v)}%`} />
                       ))}
                     </span>
                   </div>
@@ -406,11 +444,14 @@ export function Timeline(p: Props) {
                   style={{ height: rowH + 'px', width: width + 'px' }}
                 >
                   {/* gridlines + weekend shading + per-person non-working day + overload shading */}
-                  <div className="tl-grid">
+                  {/* plain day lines are one repeating background; only days that need more (month line, weekend
+                      shade, non-working day, overload) get an element — keeps a long timeline light */}
+                  <div className="tl-grid" style={{ backgroundImage: `repeating-linear-gradient(to right, transparent 0 ${pxPerDay - 1}px, var(--line) ${pxPerDay - 1}px ${pxPerDay}px)` }}>
                     {columns.map((iso, i) => {
                       const over = (data.util.get(iso) || 0) > 100;
                       const firstOfMonth = fmtDay(iso) === '1';
                       const offday = !isWeekend(iso) && !isWorkingDay(iso, workSet);
+                      if (!over && !firstOfMonth && !offday && !colWeekendClass(iso)) return null;
                       return (
                         <div key={iso} className={`gl ${colWeekendClass(iso)} ${firstOfMonth ? 'month' : ''}`} style={{ left: i * pxPerDay + 'px', width: pxPerDay + 'px' }}>
                           {offday && <div className="tl-offday" style={{ position: 'absolute', inset: 0 }} title="Non-working day" />}
@@ -466,15 +507,19 @@ export function Timeline(p: Props) {
                       const color = a.project_color || '#4e79a7';
                       const over = (data.util.get(a.start_date!) || 0) > 100;
                       const dragging = draft?.id === a.id;
+                      // The label's track runs from the bar start to one label-width past the bar's end (never past
+                      // the timeline end): the label can overhang a short bar and stay pinned while any of its bar
+                      // is on screen, but leaves with the bar instead of lingering across a long timeline.
+                      const boxW = Math.max(0, Math.min(width - left, w + labelWidth(a) + 6));
                       // clip the label where the next allocation on this lane begins
                       const next = lane[idx + 1];
-                      const clipRight = next ? Math.max(0, width - x(next.start_date!) + 4) : 0;
+                      const clipRight = next ? Math.max(0, left + boxW - x(next.start_date!) + 4) : 0;
                       return (
                         <Fragment key={a.id}>
                           <div
-                            className={`alloc ${over ? 'over' : ''} ${dragging ? 'dragging' : ''} ${dragging && draft?.copy ? 'copying' : ''}`}
-                            style={{ left, width: w, top: top + 'px', background: color }}
-                            title={`${a.percent}% · ${a.project_name || ''}${a.role ? ' · ' + a.role : ''}${a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}\n${a.start_date} → ${a.end_date}`}
+                            className={`alloc ${over ? 'over' : ''} ${dragging ? 'dragging' : ''} ${dragging && draft?.copy ? 'copying' : ''} ${weightOf(a.project_id) < 1 ? 'prospect' : ''}`}
+                            style={{ left, width: w, top: top + 'px', backgroundColor: color }}
+                            title={`${a.percent}% · ${a.project_name || ''}${a.role ? ' · ' + a.role : ''}${a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}\n${a.start_date} → ${a.end_date}${weightOf(a.project_id) < 1 ? `\nFuture prospect at ${Math.round(weightOf(a.project_id) * 100)}% confidence — counts as ${Math.round(a.percent * weightOf(a.project_id))}% of their time` : ''}`}
                             onPointerDown={(ev) => beginDrag(ev, a, 'move')}
                             onClick={(ev) => { ev.stopPropagation(); if (!draft) p.onEditAllocation(a); }}
                           >
@@ -482,11 +527,10 @@ export function Timeline(p: Props) {
                             {p.canEdit && <div className="handle l" onPointerDown={(ev) => beginDrag(ev, a, 'resize-l')} />}
                             {p.canEdit && <div className="handle r" onPointerDown={(ev) => beginDrag(ev, a, 'resize-r')} />}
                           </div>
-                          {/* label track spans from the bar start to the timeline end so the
-                              sticky label can pin left and overhang past the bar's right edge */}
-                          <div className="alloc-labelbox" style={{ left, width: Math.max(0, width - left), top: top + 'px', height: BAR_H + 'px', clipPath: clipRight ? `inset(0 ${clipRight}px 0 0)` : undefined }}>
+                          {/* the label lives in its own track so it can pin left and overhang past the bar's right edge */}
+                          <div className="alloc-labelbox" style={{ left, width: boxW, top: top + 'px', height: BAR_H + 'px', clipPath: clipRight ? `inset(0 ${clipRight}px 0 0)` : undefined }}>
                             <span className="alloc-label">
-                              <span className="pct">{a.percent}%</span>
+                              <span className="pct">{a.percent}%{countsNote(a)}</span>
                               <span className="lbl">{a.job_number ? a.job_number + ' · ' : ''}{a.project_name}{a.role ? ' · ' + a.role : ''}{a.task_name && a.task_name !== a.role ? ' — ' + a.task_name : ''}</span>
                             </span>
                           </div>
