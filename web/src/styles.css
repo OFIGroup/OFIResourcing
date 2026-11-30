@@ -220,6 +220,58 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .fc-job-head { display: flex; gap: 12px; align-items: baseline; padding: 4px 8px; background: #f2f5f9; border-radius: 5px; font-size: 13px; }
 .fc-job-head .grow { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fc-job-sum { font-size: 12px; color: #445; white-space: nowrap; }
+/* Program overview matrix */
+.po-page { padding: 10px 16px; display: flex; flex-direction: column; height: calc(100vh - 54px); box-sizing: border-box; overflow: hidden; }
+.po-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 8px; flex-wrap: wrap; flex: none; }
+.po-head h2 { margin: 0; }
+.po-sections { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; } /* visible sections share the height equally */
+.po-ctrls { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+/* panels scroll vertically on their own but NOT horizontally — one shared .po-hbar drives them together */
+.po-scroll { overflow-x: hidden; overflow-y: auto; min-height: 0; border: 1px solid var(--line-strong); border-radius: 8px; }
+.po-hbar { flex: none; overflow-x: auto; overflow-y: hidden; height: 14px; }
+.po-hbar-inner { height: 1px; }
+.po-table { border-collapse: separate; border-spacing: 0; font-size: 12px; table-layout: fixed; }
+/* no vertical cell borders (they'd add width and break date alignment with the Gantt); rows separated by bottom border only */
+.po-table th, .po-table td { border-bottom: 1px solid #eef1f5; box-sizing: border-box; overflow: hidden; }
+.po-table thead th { position: sticky; top: 0; z-index: 3; background: #f4f7fb; font-weight: 600; color: #556; white-space: nowrap; padding: 4px 6px; text-align: center; }
+.po-mcol.yr, .po-cell.yr { box-shadow: inset 2px 0 0 #c6d0db; } /* year divider without adding width */
+.po-yr { display: block; font-size: 9px; color: #98a2b0; line-height: 1; }
+.po-corner { left: 0; z-index: 4 !important; text-align: left !important; box-shadow: 1px 0 0 #c6d0db; white-space: nowrap; text-overflow: ellipsis; }
+.po-total-col { right: 0; z-index: 4 !important; background: #eef2f7 !important; }
+.po-rowlabel { position: sticky; left: 0; z-index: 2; background: #fff; text-align: left; padding: 3px 8px; white-space: nowrap; text-overflow: ellipsis; font-weight: 500; box-shadow: 1px 0 0 #c6d0db; }
+.po-cell { text-align: center; padding: 3px 5px; font-variant-numeric: tabular-nums; }
+.po-total { position: sticky; right: 0; z-index: 2; background: #eef2f7; text-align: right; padding: 3px 8px; font-weight: 600; font-variant-numeric: tabular-nums; box-shadow: -1px 0 0 #c6d0db; }
+.po-totrow td { background: #f4f7fb; font-weight: 700; border-top: 2px solid #c6d0db; }
+.po-totrow .po-rowlabel { background: #f4f7fb; }
+.po-sectionrow td { background: #1f3346; color: #fff; font-weight: 700; padding: 4px 8px; }
+.po-sectionrow .po-rowlabel { background: #1f3346; color: #fff; }
+.po-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; margin-top: 8px; font-size: 12px; flex: none; }
+.po-leg { display: inline-flex; align-items: center; gap: 5px; }
+.po-leg .sw { width: 14px; height: 14px; border-radius: 3px; display: inline-block; }
+/* Program overview — projects Gantt (shares the matrix month grid, scroll synced) */
+.pg-sync { overflow-x: hidden; overflow-y: auto; min-height: 0; border: 1px solid var(--line-strong); border-radius: 8px; }
+.pg-grid { position: relative; }
+.pg-lines { position: absolute; top: 22px; bottom: 0; z-index: 0; pointer-events: none; }
+.pg-hrow { position: sticky; top: 0; z-index: 3; height: 22px; background: #f4f7fb; border-bottom: 1px solid var(--line-strong); }
+.pg-mlabel { position: absolute; top: 4px; font-size: 10px; color: #8a94a2; white-space: nowrap; padding-left: 3px; }
+.pg-mlabel.yr { border-left: 2px solid #c6d0db; height: 18px; top: 2px; padding-top: 2px; }
+.pg-yr { display: block; font-size: 8px; line-height: 1; color: #aab3c0; }
+.pg-row { position: relative; height: 24px; border-bottom: 1px solid #f0f3f7; }
+.pg-row:hover { background: #f8fafc; }
+.pg-side { position: sticky; left: 0; z-index: 2; display: block; width: 200px; min-width: 200px; height: 100%; line-height: 24px; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: #fff; box-shadow: 1px 0 0 #c6d0db; }
+.pg-hside { background: #f4f7fb; font-weight: 600; color: #556; z-index: 4; line-height: 22px; }
+.pg-side b { margin-right: 4px; }
+.pg-bar { position: absolute; top: 3px; height: 18px; border-radius: 4px; display: flex; align-items: center; padding: 0 6px; overflow: hidden; color: #fff; font-size: 11px; z-index: 1; box-shadow: inset 0 0 0 1px rgba(0,0,0,.06); }
+.pg-bar-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-shadow: 0 1px 1px rgba(0,0,0,.25); }
+.pg-row.pg-clickable { cursor: pointer; }
+.pg-row.pg-clickable:hover .pg-side { background: #f1f5fa; }
+.pg-exp { display: inline-block; width: 12px; color: #8a94a2; font-size: 9px; }
+.pg-subrow { height: 20px; background: #fafbfd; }
+.pg-subrow:hover { background: #f3f6fa; }
+.pg-subside { padding-left: 24px; font-size: 11px; color: #556; font-weight: 400; background: #fafbfd; }
+.pg-subbar { height: 12px; top: 4px; opacity: .72; font-size: 10px; }
+.pg-collapse, .po-collapse { background: none; border: none; padding: 0; margin: 0; font: inherit; color: inherit; cursor: pointer; font-weight: 600; text-align: left; }
+.pg-collapse:hover, .po-collapse:hover { text-decoration: underline; }
 .roster-members { margin-top: 6px; }
 .roster-members .rm-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
 .rm-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap; }

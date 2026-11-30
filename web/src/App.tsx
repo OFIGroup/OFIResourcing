@@ -13,9 +13,10 @@ import { GridView } from './components/GridView';
 import { PrintView } from './components/PrintView';
 import { CostsView } from './components/CostsView';
 import { ForecastReport } from './components/ForecastReport';
+import { ProgramOverview } from './components/ProgramOverview';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.0';
+export const APP_VERSION = '2.1';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -45,7 +46,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [roleFilter, setRoleFilter] = useState<string | 'all'>('all');
   const [sortMode, setSortMode] = useState<'name' | 'allocDesc' | 'allocAsc'>('name');
 
-  const [view, setView] = useState<'timeline' | 'demand' | 'grid' | 'costs'>('timeline');
+  const [view, setView] = useState<'timeline' | 'demand' | 'grid' | 'costs' | 'overview'>('timeline');
   const [engineers, setEngineers] = useState<Engineer[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [allocations, setAllocations] = useState<Allocation[]>([]);
@@ -298,6 +299,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
           <button className={view === 'timeline' ? 'active' : ''} onClick={() => setView('timeline')}>Timeline</button>
           <button className={view === 'demand' ? 'active' : ''} onClick={() => setView('demand')}>Project demand</button>
           <button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')}>Allocation grid</button>
+          {canEdit && <button className={view === 'overview' ? 'active' : ''} onClick={() => setView('overview')} title="Program-wide resourcing demand over time">Overview</button>}
           {canEdit && <button className={view === 'costs' ? 'active' : ''} onClick={() => setView('costs')}>Costs</button>}
         </div>
         <div className="spacer" />
@@ -307,7 +309,9 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
         <button className="btn ghost" onClick={onLogout}>Sign out</button>
       </div>
 
-      {view === 'costs' ? (
+      {view === 'overview' ? (
+        <ProgramOverview engineers={engineers} projects={projects} roles={roles} flash={flash} />
+      ) : view === 'costs' ? (
         <CostsView from={rangeStart} to={rangeEnd} projects={projects} flash={flash} />
       ) : view === 'grid' ? (
         <GridView
