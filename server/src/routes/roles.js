@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { db } from '../lib/db.js';
 import { requireEditor } from '../lib/auth.js';
+import { coalesceAll } from './allocations.js';
 
 export const rolesRouter = Router();
 
@@ -18,6 +19,81 @@ rolesRouter.post('/', requireEditor, (req, res) => {
   } catch {
     res.status(400).json({ error: 'That role already exists' });
   }
+});
+
+// Role names in use on allocations / requirements / role lines that are NOT in the managed list (mostly task
+// names from the imported schedule), plus allocations with no role at all (name ''). For the clean-up tool.
+rolesRouter.get('/unlisted', requireEditor, (_req, res) => {
+  const listed = new Set(db.prepare('SELECT name FROM roles').all().map((r) => r.name));
+  const today = new Date().toISOString().slice(0, 10);
+  const out = new Map();
+  const entry = (name) => {
+    let e = out.get(name);
+    if (!e) { e = { name, allocations: 0, requirements: 0, lines: 0, upcoming: false, people: new Set(), projects: new Set(), disciplines: new Map() }; out.set(name, e); }
+    return e;
+  };
+  for (const a of db.prepare(`SELECT a.role, a.project_id, a.end_date, e.name AS engineer, e.role_title
+                              FROM allocations a LEFT JOIN engineers e ON e.id = a.engineer_id`).all()) {
+    const name = (a.role || '').trim();
+    if (listed.has(name)) continue;
+    const e = entry(name);
+    e.allocations++;
+    if (a.project_id) e.projects.add(a.project_id);
+    if (a.engineer) e.people.add(a.engineer);
+    if (a.role_title) e.disciplines.set(a.role_title, (e.disciplines.get(a.role_title) || 0) + 1);
+    if (a.end_date && a.end_date >= today) e.upcoming = true;
+  }
+  for (const r of db.prepare('SELECT role, project_id, end_date FROM requirements').all()) {
+    const name = (r.role || '').trim();
+    if (!name || listed.has(name)) continue; // a requirement with no role means "any role" — that is deliberate
+    const e = entry(name);
+    e.requirements++; e.projects.add(r.project_id);
+    if (r.end_date >= today) e.upcoming = true;
+  }
+  for (const l of db.prepare('SELECT role, project_id FROM role_lines').all()) {
+    const name = (l.role || '').trim();
+    if (!name || listed.has(name)) continue;
+    const e = entry(name);
+    e.lines++; e.projects.add(l.project_id); e.upcoming = true;
+  }
+  res.json([...out.values()].map((e) => ({
+    name: e.name, allocations: e.allocations, requirements: e.requirements, lines: e.lines, upcoming: e.upcoming,
+    projects: e.projects.size, people: [...e.people].sort(),
+    disciplines: [...e.disciplines.entries()].map(([role, count]) => ({ role, count, listed: listed.has(role) })),
+  })).sort((a, b) => (Number(b.upcoming) - Number(a.upcoming)) || a.name.localeCompare(b.name)));
+});
+
+// Re-tag everything using an unlisted role name. Body: { from, to } — `to` is a role in the list, or
+// '@discipline' to give each allocation its person's own discipline (only where that discipline is itself in
+// the list; the rest are left alone and counted as skipped). `from` '' means allocations with no role.
+rolesRouter.post('/retag', requireEditor, (req, res) => {
+  const from = (req.body?.from || '').toString().trim();
+  const to = (req.body?.to || '').toString().trim();
+  if (!to) return res.status(400).json({ error: 'a target role is required' });
+  const byDiscipline = to === '@discipline';
+  if (!byDiscipline && !db.prepare('SELECT id FROM roles WHERE name = ?').get(to)) return res.status(400).json({ error: `"${to}" is not in the role list` });
+  if (from && db.prepare('SELECT id FROM roles WHERE name = ?').get(from)) return res.status(400).json({ error: `"${from}" is a listed role — merge it from the list above instead` });
+  const match = from ? 'TRIM(role) = ?' : "(role IS NULL OR TRIM(role) = '')";
+  const args = from ? [from] : [];
+  const result = db.transaction(() => {
+    let allocations, requirements = 0, lines = 0;
+    if (byDiscipline) {
+      allocations = db.prepare(
+        `UPDATE allocations SET role = (SELECT e.role_title FROM engineers e WHERE e.id = allocations.engineer_id)
+         WHERE ${match} AND engineer_id IN (SELECT id FROM engineers WHERE role_title IN (SELECT name FROM roles))`
+      ).run(...args).changes;
+    } else {
+      allocations = db.prepare(`UPDATE allocations SET role = ? WHERE ${match}`).run(to, ...args).changes;
+      if (from) {
+        requirements = db.prepare('UPDATE requirements SET role = ? WHERE TRIM(role) = ?').run(to, from).changes;
+        lines = db.prepare('UPDATE role_lines SET role = ? WHERE TRIM(role) = ?').run(to, from).changes;
+      }
+    }
+    const skipped = db.prepare(`SELECT COUNT(*) c FROM allocations WHERE ${match}`).get(...args).c;
+    return { allocations, requirements, lines, skipped };
+  })();
+  coalesceAll(); // bars that now share a role merge back together
+  res.json(result);
 });
 
 // Set the precedence order of roles (drives dropdown order everywhere). Body: { ids: [...] } in the

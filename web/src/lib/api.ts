@@ -62,6 +62,11 @@ export interface Allocation {
   engineer_name?: string; project_name?: string; job_number?: string | null; project_color?: string | null; category?: string | null;
 }
 export interface Role { id: number; name: string; sort_order: number; }
+// A role name in use that isn't in the managed list (name '' = allocations with no role at all).
+export interface UnlistedRole {
+  name: string; allocations: number; requirements: number; lines: number; upcoming: boolean; projects: number;
+  people: string[]; disciplines: { role: string; count: number; listed: boolean }[];
+}
 // A planned role on a project's allocation grid. engineer_id null = still open (unfilled): `weeks` then holds
 // the % of one person needed per week (keyed by the Monday). Once filled, the hours live on allocations.
 export interface RoleLine { id: number; project_id: number; role: string; engineer_id: number | null; weeks: Record<string, number>; }
@@ -182,12 +187,17 @@ export const api = {
   mergeRole: (id: number, intoId: number) => req<{ allocations: number; requirements: number }>('POST', `/roles/${id}/merge`, { into: intoId }),
   reorderRoles: (ids: number[]) => req<Role[]>('POST', '/roles/reorder', { ids }),
   deleteRole: (id: number) => req<void>('DELETE', `/roles/${id}`),
+  unlistedRoles: () => req<UnlistedRole[]>('GET', '/roles/unlisted'),
+  /** re-tag everything using an unlisted role name; `to` is a listed role, or '@discipline' (each person's own) */
+  retagRole: (from: string, to: string) => req<{ allocations: number; requirements: number; lines: number; skipped: number }>('POST', '/roles/retag', { from, to }),
 
   roleLines: (projectId?: number) => req<RoleLine[]>('GET', `/role-lines${projectId ? `?project_id=${projectId}` : ''}`),
   createRoleLine: (project_id: number, role: string) => req<RoleLine>('POST', '/role-lines', { project_id, role }),
   deleteRoleLine: (id: number) => req<{ ok: boolean }>('DELETE', `/role-lines/${id}`),
   setRoleLineWeeks: (cells: { line_id: number; week_start: string; percent: number }[]) => req<{ count: number }>('POST', '/role-lines/set-weeks', { cells }),
   assignRoleLine: (id: number, engineer_id: number) => req<RoleLine>('POST', `/role-lines/${id}/assign`, { engineer_id }),
+  /** change the role a resource is planned as on a project (their allocations there + the role line they fill) */
+  setGridRole: (project_id: number, engineer_id: number, role: string) => req<{ allocations: number }>('POST', '/role-lines/set-role', { project_id, engineer_id, role }),
   /** take a resource off a project but keep the role open, with their hours left on it */
   releaseToRoleLine: (project_id: number, engineer_id: number, role: string | null) => req<RoleLine>('POST', '/role-lines/release', { project_id, engineer_id, role }),
 

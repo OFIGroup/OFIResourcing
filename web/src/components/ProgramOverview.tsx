@@ -4,6 +4,7 @@ import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, startOfWeek, 
 import { ProjectModal } from './ProjectModal';
 import { textWidth } from '../lib/measure';
 import { buildProjectPlan } from '../lib/plan';
+import { UnlistedRoles } from './UnlistedRoles';
 
 // measured in bold so the estimate errs wide (the job number is bold; a too-narrow track would clip the label)
 const PLABEL_FONT = 'bold 11px "Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -163,18 +164,22 @@ interface Props {
   canSeeRates?: boolean;
   onUpdateProject: (id: number, patch: Partial<Project>) => Promise<void> | void;
   onOpenDemand: (projectId: number) => void;
+  onDataChanged?: () => void; // allocations were changed from here (role clean-up) — let the app reload
   flash: (m: string, err?: boolean) => void;
 }
 
 // Program-wide resourcing overview: monthly FTE demand (required roles) and supply (committed people)
 // across every active project, on a shared month axis.
-export function ProgramOverview({ engineers, projects, roles, canSeeRates = false, onUpdateProject, onOpenDemand, flash }: Props) {
+export function ProgramOverview({ engineers, projects, roles, canSeeRates = false, onUpdateProject, onOpenDemand, onDataChanged, flash }: Props) {
   const [reqs, setReqs] = useState<Requirement[]>([]);
   const [allocs, setAllocs] = useState<Allocation[]>([]);
   const [roleLines, setRoleLines] = useState<RoleLine[]>([]); // planned roles from the allocation grid
   const [managers, setManagers] = useState<Manager[]>([]);
   const [editProject, setEditProject] = useState<Project | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [reloadTick, setReloadTick] = useState(0);
+  const [showUnlisted, setShowUnlisted] = useState(false); // expand the "not in the role list" demand rows
+  const [fixOpen, setFixOpen] = useState(false);            // the role clean-up tool
 
   // one shared horizontal scrollbar drives all three panels (they have no horizontal scrollbar of their own)
   const ganttRef = useRef<HTMLDivElement>(null);
@@ -203,7 +208,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       .catch((e) => flash((e as Error).message, true))
       .finally(() => setLoaded(true));
     api.managers().then(setManagers).catch(() => {});
-  }, [flash]);
+  }, [flash, reloadTick]);
 
   // keep the open modal's values fresh if the project list refreshes after a save
   useEffect(() => {
@@ -263,18 +268,10 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const n = months.length;
     const blank = () => new Array(n).fill(0);
 
-    // demand: role → per-month summed required FTE (×working days), later divided by month workdays
+    // demand: role → per-month summed FTE (×working days), later divided by month workdays. Filled in below from
+    // each project's plan: the larger of its requirements and what its allocation grid holds, role by role.
     const demand = new Map<string, number[]>();
     const roleOrder = new Map(roles.map((r, i) => [r.name, i]));
-    for (const r of R) {
-      const role = r.role || UNSPEC;
-      let row = demand.get(role); if (!row) { row = blank(); demand.set(role, row); }
-      for (const d of eachDay(r.start_date < axisFrom ? axisFrom : r.start_date, r.end_date)) {
-        if (isWeekend(d)) continue;
-        const i = idx.get(d.slice(0, 7)); if (i === undefined) continue;
-        row[i] += r.required_fte * weightOf(r.project_id);
-      }
-    }
     // supply: engineer → per-month summed committed FTE (×working days)
     const supply = new Map<number, number[]>();
     for (const a of A) {
@@ -305,9 +302,11 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       const need = blank();
       for (const [role, plan] of plans) {
         let row = unfilled.get(role);
+        let drow = demand.get(role);
         for (let k = 0; k < workdays.length; k++) {
           const i = dayMonth[k]; if (i === undefined) continue;
           need[i] += plan.demand[k] * w;
+          if (plan.demand[k] > 0.0001) { if (!drow) { drow = blank(); demand.set(role, drow); } drow[i] += plan.demand[k] * w; }
           if (plan.unfilled[k] > 0.0001) { if (!row) { row = blank(); unfilled.set(role, row); } row[i] += plan.unfilled[k] * w; }
         }
       }
@@ -319,14 +318,18 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       const need = avg(projNeed.get(r.id) ?? blank());
       return { ...r, peak: Math.max(0, ...need), total: need.reduce((sum, v) => sum + v, 0) };
     });
-    const demandRows = [...demand.entries()]
-      .map(([role, row]) => ({ key: role, label: role === UNSPEC ? UNSPEC : role, cells: avg(row) }))
-      .filter((r) => r.cells.some((v) => v >= 0.05)) // roles only needed in the past (nothing left to show) drop off
+    const allDemand = [...demand.entries()].map(([role, row]) => ({ key: role, label: role === UNSPEC ? '(no role)' : role, cells: avg(row) }));
+    const shownDemand = allDemand
+      .filter((r) => r.cells.some((v) => v >= 0.05)) // too small to show in any month → no row
       .sort((a, b) => {
         const ra = a.key === UNSPEC ? 1e6 : (roleOrder.get(a.key) ?? 1e5);
         const rb = b.key === UNSPEC ? 1e6 : (roleOrder.get(b.key) ?? 1e5);
         return ra - rb || a.label.localeCompare(b.label);
       });
+    // roles from the managed list, and — kept apart and flagged — names in use that aren't in it (to be fixed)
+    const demandRows = shownDemand.filter((r) => roleOrder.has(r.key));
+    const unlistedRows = shownDemand.filter((r) => !roleOrder.has(r.key));
+    const unlistedTotal = months.map((_, i) => unlistedRows.reduce((sum, r) => sum + r.cells[i], 0));
     const supplyRows = [...supply.entries()]
       .map(([id, row]) => ({ id, label: engById.get(id)?.name || '—', active: engById.get(id)?.active !== 0, cells: avg(row) }))
       .filter((r) => r.cells.some((v) => v > 0.005))
@@ -337,13 +340,13 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       .filter((r) => r.cells.some((v) => v >= 0.05)) // too small to show in any month → no row
       .sort((a, b) => ((roleOrder.get(a.key) ?? 1e5) - (roleOrder.get(b.key) ?? 1e5)) || a.label.localeCompare(b.label));
 
-    const totalDemand = months.map((_, i) => demandRows.reduce((s, r) => s + r.cells[i], 0));
+    const totalDemand = months.map((_, i) => allDemand.reduce((s, r) => s + r.cells[i], 0));
     const totalSupply = months.map((_, i) => supplyRows.reduce((s, r) => s + r.cells[i], 0));
     const totalUnfilled = months.map((_, i) => unfilledRows.reduce((s, r) => s + r.cells[i], 0));
     const totalNeeded = months.map((_, i) => totalSupply[i] + totalUnfilled[i]); // people assigned + roles still to fill
     const maxDemandCell = Math.max(1, ...demandRows.flatMap((r) => r.cells));
 
-    return { months, demandRows, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, reqsByProject };
+    return { months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, reqsByProject };
   }, [reqs, allocs, roleLines, activeProjIds, engById, roles, projects]);
 
   // the project rows in the chosen order (ties fall back to start date, then job number)
@@ -363,7 +366,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   if (!loaded) return <div className="muted" style={{ padding: 24 }}>Loading pipeline overview…</div>;
   if (!model) return <div className="muted" style={{ padding: 24 }}>No current or upcoming requirements, allocations or planned roles on any active project.</div>;
 
-  const { months, demandRows, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, reqsByProject } = model;
+  const { months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, reqsByProject } = model;
   const rowTotal = (cells: number[]) => cells.reduce((s, v) => s + v, 0);
 
   const demandBg = (v: number) => (v < 0.05 ? undefined : `rgba(31,99,167,${Math.min(0.82, 0.12 + (v / maxDemandCell) * 0.7)})`);
@@ -434,11 +437,28 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
             </tr>
           </thead>
           <tbody>
-            {showDemand && demandRows.length === 0 && <tr><td className="po-rowlabel">—</td><td colSpan={months.length + 1} className="muted" style={{ padding: 10 }}>No requirements captured yet.</td></tr>}
+            {showDemand && demandRows.length === 0 && unlistedRows.length === 0 && <tr><td className="po-rowlabel">—</td><td colSpan={months.length + 1} className="muted" style={{ padding: 10 }}>No demand from here on.</td></tr>}
             {showDemand && demandRows.map((r) => (
               <tr key={r.key}>
                 <td className="po-rowlabel">{r.label}</td>
                 {r.cells.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`} style={{ background: demandBg(v), color: demandFg(v) }}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                <td className="po-total">{rowTotal(r.cells).toFixed(1)}</td>
+              </tr>
+            ))}
+            {showDemand && unlistedRows.length > 0 && (
+              <tr className="po-unlisted-head">
+                <td className="po-rowlabel" title="Work tagged with a role name that isn't in the role list (or with no role). It still counts toward the total, but can't be matched to requirements or totalled by role until it is fixed.">
+                  <button className="po-collapse" onClick={() => setShowUnlisted((v) => !v)}>{showUnlisted ? '▾' : '▸'} Unlisted roles ({unlistedRows.length})</button>
+                  <button className="po-fix" onClick={() => setFixOpen(true)} title="Re-tag these to roles from the list">Fix…</button>
+                </td>
+                {unlistedTotal.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                <td className="po-total">{rowTotal(unlistedTotal).toFixed(1)}</td>
+              </tr>
+            )}
+            {showDemand && showUnlisted && unlistedRows.map((r) => (
+              <tr key={'x' + r.key} className="po-unlisted">
+                <td className="po-rowlabel" title={`"${r.label}" is not in the role list`}>{r.label}</td>
+                {r.cells.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`}>{v >= 0.05 ? money0(v) : ''}</td>)}
                 <td className="po-total">{rowTotal(r.cells).toFixed(1)}</td>
               </tr>
             ))}
@@ -510,8 +530,20 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(89,161,79,0.5)' }} /> committed ≤ 1 FTE</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(200,50,50,0.7)' }} /> over-allocated (&gt; 1 FTE)</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(232,152,23,0.6)' }} /> unfilled role (open role or requirement with nobody assigned)</span>
-        <span className="muted">Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. The first month counts from the current week on; earlier work is left out. Future prospects are counted at their confidence %.</span>
+        <span className="muted">Demand counts each project's requirements and everything on its allocation grid, whichever is larger. Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. The first month counts from the current week on; earlier work is left out. Future prospects are counted at their confidence %.</span>
       </div>
+
+      {fixOpen && (
+        <div className="modal-bg" onMouseDown={() => setFixOpen(false)}>
+          <div className="modal" style={{ width: 820 }} onMouseDown={(e) => e.stopPropagation()}>
+            <h2>Roles not in the list</h2>
+            <div className="body">
+              <UnlistedRoles roles={roles} flash={flash} onChanged={() => { setReloadTick((t) => t + 1); onDataChanged?.(); }} />
+            </div>
+            <div className="foot"><button className="btn" onClick={() => setFixOpen(false)}>Close</button></div>
+          </div>
+        </div>
+      )}
 
       {editProject && (
         <ProjectModal

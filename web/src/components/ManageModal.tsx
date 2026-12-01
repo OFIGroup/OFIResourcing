@@ -3,6 +3,7 @@ import { api, compareProjects, Engineer, Manager, Project, Role, ROLE_HELP, ROLE
 import { parseWorkDays } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
 import { RosterModal } from './RosterModal';
+import { UnlistedRoles } from './UnlistedRoles';
 
 const ROLE4: Role4[] = ['leadership', 'manager', 'supervisor', 'employee'];
 
@@ -287,6 +288,8 @@ export function ManageModal(p: Props) {
                   Add role
                 </button>
               </div>
+              <h3 className="ul-title">Roles in use that aren’t in this list</h3>
+              <UnlistedRoles key={p.roles.map((r) => r.name).join('|')} roles={p.roles} flash={p.flash} onChanged={p.onReload} />
             </>
           )}
 

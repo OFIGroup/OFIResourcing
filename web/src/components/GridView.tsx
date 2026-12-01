@@ -326,6 +326,12 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
   function assignRole(lineId: number, engineerId: number) {
     enqueue(() => api.assignRoleLine(lineId, engineerId)).then(() => { load(); onChanged?.(); }).catch(fail);
   }
+  // the Role / discipline dropdown on a resource row: re-tag everything that person has on this project
+  function setRowRole(e: Engineer, role: string) {
+    const mixed = allocs.some((a) => a.engineer_id === e.id && (a.role ?? '') !== role); // some bars still say otherwise
+    if (!role || (role === (roleOf(e) ?? '') && !mixed)) return;
+    enqueue(() => api.setGridRole(projectId!, e.id, role)).then(() => { load(); onChanged?.(); }).catch(fail);
+  }
   // fill an unassigned role that came from Project demand: its weekly hours become that person's allocations
   function assignNeed(row: NeedRow, engineerId: number) {
     const role = row.role === NO_ROLE ? (engineers.find((e) => e.id === engineerId)?.role_title ?? null) : row.role;
@@ -435,15 +441,29 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                 });
                 if (row.kind === 'eng') {
                   const e = row.e;
+                  const planned = roleOf(e) ?? '';
+                  // flag a person planned in a role that isn't their own discipline
+                  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+                  const mismatch = !!planned && !!e.role_title && !same(planned, e.role_title);
                   return (
-                    <tr key={row.id} className={filledRole.has(e.id) ? 'ag-filledrole' : ''}>
-                      <td className="ag-name">
+                    <tr key={row.id} className={`${filledRole.has(e.id) ? 'ag-filledrole' : ''}${mismatch ? ' ag-mismatch' : ''}`}>
+                      <td className="ag-name" title={mismatch ? `${e.name} is a ${e.role_title}, planned here as ${planned}` : undefined}>
                         <span className="ag-nametxt">{e.name}{e.is_external ? <span className="ext">EXT</span> : null}</span>
                         {canEdit && (
                           <button className="ag-remove" title={(filledRole.has(e.id) || allocRole.has(e.id)) ? 'Take this resource off the project — the role stays open with its hours' : 'Remove resource from this project'} onClick={() => removeRow(e)}>×</button>
                         )}
                       </td>
-                      <td className="ag-role">{filledRole.has(e.id) ? <span className="ag-roletag">{filledRole.get(e.id)!.role}</span> : (allocRole.get(e.id) ?? e.role_title ?? '')}</td>
+                      <td className="ag-role">
+                        {canEdit ? (
+                          <select className="ag-rolesel" value={planned} onKeyDown={(ev) => ev.stopPropagation()}
+                            onChange={(ev) => setRowRole(e, ev.target.value)}
+                            title={mismatch ? `Planned as ${planned} — ${e.name}'s own discipline is ${e.role_title}` : 'The role this resource is planned as on this project — change it here'}>
+                            {!planned && <option value="">— no role —</option>}
+                            {planned && !roles.some((r) => r.name === planned) && <option value={planned}>{planned} (unlisted)</option>}
+                            {roles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+                          </select>
+                        ) : planned}
+                      </td>
                       {cells}
                     </tr>
                   );

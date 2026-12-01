@@ -116,6 +116,30 @@ roleLinesRouter.post('/release', requireEditor, (req, res) => {
   res.json(oneLine(id));
 });
 
+// Change the role a resource is planned as on a project (the grid's Role / discipline column): re-tags their
+// allocations on the project and the role line they fill. With no hours yet, the choice is kept as a filled
+// role line so the row (and its role) is still there next time. Body: { project_id, engineer_id, role }
+roleLinesRouter.post('/set-role', requireEditor, (req, res) => {
+  const pid = Number(req.body?.project_id), eng = Number(req.body?.engineer_id);
+  const role = (req.body?.role || '').toString().trim() || null;
+  if (!pid || !eng) return res.status(400).json({ error: 'project_id and engineer_id required' });
+  if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(pid) || !db.prepare('SELECT id FROM engineers WHERE id = ?').get(eng)) {
+    return res.status(404).json({ error: 'project or resource not found' });
+  }
+  const result = db.transaction(() => {
+    const allocations = db.prepare(
+      `UPDATE allocations SET role = ?, updated_at = datetime('now'), updated_by = ? WHERE project_id = ? AND engineer_id = ?`
+    ).run(role, req.user.email, pid, eng).changes;
+    const line = db.prepare('SELECT id FROM role_lines WHERE project_id = ? AND engineer_id = ?').get(pid, eng);
+    if (line && role) db.prepare('UPDATE role_lines SET role = ? WHERE id = ?').run(role, line.id);
+    else if (line) db.prepare('DELETE FROM role_lines WHERE id = ?').run(line.id);
+    else if (role && !allocations) db.prepare('INSERT INTO role_lines(project_id, role, engineer_id) VALUES(?,?,?)').run(pid, role, eng);
+    if (allocations) coalesce(pid, eng); // runs that now share a role merge back into single bars
+    return { allocations };
+  })();
+  res.json(result);
+});
+
 roleLinesRouter.delete('/:id', requireEditor, (req, res) => {
   db.prepare('DELETE FROM role_lines WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
