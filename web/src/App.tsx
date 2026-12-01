@@ -17,7 +17,7 @@ import { ProgramOverview } from './components/ProgramOverview';
 import { PipelineReport } from './components/PipelineReport';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.6';
+export const APP_VERSION = '2.7';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);

@@ -466,7 +466,7 @@ export function importResourcing(filePath, opts = {}) {
       });
     }
     if (details && extras.projects) {
-      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=?, brief=?, confidence=? WHERE id=?`);
+      const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=?, brief=?, confidence=?, archived=? WHERE id=?`);
       for (const r of extras.projects) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project name', 'project', 'name']);
@@ -483,6 +483,7 @@ export function importResourcing(filePath, opts = {}) {
           so != null && Number.isFinite(Number(so)) ? Number(so) : 0,
           (rowGet(r, ['brief']) || '').toString().trim() || null,
           (() => { const c = rowGet(r, ['confidence %', 'confidence']); const n = Number(c); return c === null || c === '' || !Number.isFinite(n) ? 100 : Math.max(0, Math.min(100, Math.round(n))); })(),
+          /^(yes|y|true|1|archived)$/i.test(String(rowGet(r, ['archived']) ?? '').trim()) ? 1 : 0, // blank / no such column (older exports) = not archived
           pid,
         );
         counts.projectsDetailed++;

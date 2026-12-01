@@ -689,3 +689,9 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .po-table tr.po-unlisted .po-rowlabel { padding-left: 22px; font-weight: 400; }
 .po-fix { margin-left: 6px; border: 1px solid var(--over); background: #fff; color: var(--over); border-radius: 5px; font-size: 10px; font-weight: 700; padding: 1px 6px; cursor: pointer; }
 .po-fix:hover { background: var(--over); color: #fff; }
+
+/* Pipeline Overview: a project with nothing current or upcoming — a row with a note instead of a bar */
+.pg-idlebox { position: absolute; top: 3px; height: 18px; display: flex; align-items: center; overflow: clip; pointer-events: none; z-index: 1; }
+.pg-idle { position: sticky; left: 208px; white-space: nowrap; font-size: 10.5px; line-height: 16px; padding: 0 7px; color: #8a5a00; background: #fff6e0; border: 1px dashed #e0a52b; border-radius: 9px; pointer-events: auto; }
+.pg-side.pg-idleside .pg-name { color: #6b7684; }
+.po-idlecount { color: #8a5a00; font-weight: 600; }

@@ -50,12 +50,15 @@ interface GanttRow {
   conf: number | null; // confidence %, future prospects only
   peak: number;        // most FTE the project needs in any one month, from now on
   total: number;       // FTE-months it needs in all, from now on
+  idle: boolean;       // nothing current or upcoming on it (no bar; from/to are '')
+  lastEnd: string | null; // idle only: when its last (past) work ended, if it ever had any
 }
 
 // How the project rows of the Gantt can be ordered.
-type SortKey = 'start' | 'name' | 'end' | 'resources';
+type SortKey = 'start' | 'number' | 'name' | 'end' | 'resources';
 const SORTS: { key: SortKey; label: string; desc: boolean /* default direction */ }[] = [
   { key: 'start', label: 'Start date', desc: false },
+  { key: 'number', label: 'Project number', desc: false },
   { key: 'name', label: 'Project name', desc: false },
   { key: 'end', label: 'End date', desc: false },
   { key: 'resources', label: 'Resources required', desc: true },
@@ -117,7 +120,7 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, noteOf, expanded, 
               <div className={`pg-row pg-clickable`} style={{ width: rowW }}
                 onClick={canExpand ? () => onToggleProject(r.id) : undefined}
                 onDoubleClick={() => onOpenDemand(r.id)}>
-                <div className="pg-side" title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${canExpand ? ` — ${qs.length} requirement${qs.length === 1 ? '' : 's'} (click to expand)` : ''} · double-click → project demand`}>
+                <div className={`pg-side${r.idle ? ' pg-idleside' : ''}`} title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${r.idle ? ' — no upcoming work planned' : ''}${canExpand ? ` — ${qs.length} requirement${qs.length === 1 ? '' : 's'} (click to expand)` : ''} · double-click → project demand`}>
                   <span className="pg-exp">{canExpand ? (open ? '▾' : '▸') : ''}</span>
                   <span className="pg-name">{r.job_number ? <b>{r.job_number}</b> : null} {r.name}</span>
                   <button className="pg-edit" title="Edit project" aria-label={`Edit ${r.job_number ? r.job_number + ' ' : ''}${r.name}`}
@@ -128,15 +131,22 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, noteOf, expanded, 
                     overhang a short bar and stay pinned beside the name column when the bar starts off-screen
                     (as on the Timeline). It is drawn twice in the same place: dark underneath, and white inside
                     the bar (which clips it) — so text is white on the bar and dark where it runs past the end. */}
-                <div className="pg-labelbox" style={{ left: SIDE + xT(r.from), width: labelTrackW(r) }}>
+                {r.idle && (
+                  <div className="pg-idlebox" style={{ left: SIDE, width: trackW }}>
+                    <span className="pg-idle" title="No requirements, allocations or planned roles from this week on. Double-click to plan it, or archive the project (✎) if it is finished.">
+                      {r.lastEnd ? `No upcoming work · last ended ${fmtFull(r.lastEnd)}` : 'Nothing planned yet'}
+                    </span>
+                  </div>
+                )}
+                {!r.idle && <div className="pg-labelbox" style={{ left: SIDE + xT(r.from), width: labelTrackW(r) }}>
                   <span className="pg-plabel dark">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{noteOf(r)}</span>
-                </div>
-                <div className="pg-bar pg-pbar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
+                </div>}
+                {!r.idle && <div className="pg-bar pg-pbar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
                   title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}${r.conf != null ? `\nFuture prospect — its FTE is counted at ${r.conf}%` : ''}\nResources required from now on: peak ${r.peak.toFixed(1)} FTE · ${r.total.toFixed(1)} FTE-months`}>
                   <div className="pg-ptrack" style={{ width: labelTrackW(r) }}>
                     <span className="pg-plabel">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{noteOf(r)}</span>
                   </div>
-                </div>
+                </div>}
               </div>
               {open && qs.map((q) => (
                 <div className="pg-row pg-subrow" key={'q' + q.id} style={{ width: rowW }}>
@@ -230,7 +240,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     for (const r of R) { dates.push(r.start_date, r.end_date); }
     for (const a of A) { dates.push(a.start_date!, a.end_date!); }
     for (const l of L) for (const [wk] of l.wks) dates.push(wk, addDays(wk, 4));
-    if (!dates.length) return null;
+    if (!activeProjIds.size) return null;
     dates.sort();
     // Forward-looking, like the Resource Timeline: everything starts at the current week (or the 1st of this
     // month, when the week began in the previous one). Earlier work is neither drawn nor counted.
@@ -238,8 +248,10 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const monthStart = `${today.slice(0, 7)}-01`;
     const weekStart = startOfWeek(today);
     const axisFrom = weekStart > monthStart ? weekStart : monthStart;
-    if (dates[dates.length - 1] < axisFrom) return null; // nothing current or upcoming
-    const span = { from: axisFrom, to: dates[dates.length - 1] };
+    // the axis runs to the last dated work — or six months out when nothing is current or upcoming
+    const lastDate = dates.length ? dates[dates.length - 1] : '';
+    const axisTo = lastDate >= axisFrom ? lastDate : addDays(axisFrom, 182);
+    const span = { from: axisFrom, to: axisTo };
 
     // per-project span (earliest→latest of its requirements + allocations) for the portfolio Gantt
     const projById = new Map(projects.map((p) => [p.id, p]));
@@ -254,16 +266,24 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     for (const l of L) for (const [wk] of l.wks) grow(l.project_id, wk, addDays(wk, 4));
     // future prospects count toward demand and committed FTE at their confidence
     const weightOf = projectWeights(projects);
-    const projectRows = [...pspan.entries()]
-      .filter(([, s]) => s.to >= axisFrom) // finished projects drop off
-      .map(([id, s]) => { const p = projById.get(id)!; return { id, job_number: p.job_number, name: p.name, color: p.color || '#4e79a7', from: s.from, to: s.to, conf: isProspect(p.category) ? Math.round(projectWeight(p) * 100) : null }; });
+    // One row for every project that isn't archived. A project with nothing current or upcoming gets a row with
+    // no bar ("idle"), so it can't quietly go unplanned — archive it when it is finished and it drops off.
+    const projectRows = projects.filter((p) => activeProjIds.has(p.id)).map((p) => {
+      const s = pspan.get(p.id);
+      const idle = !s || s.to < axisFrom;
+      return {
+        id: p.id, job_number: p.job_number, name: p.name, color: p.color || '#4e79a7',
+        from: idle ? '' : s!.from, to: idle ? '' : s!.to, idle, lastEnd: idle && s ? s.to : null,
+        conf: isProspect(p.category) ? Math.round(projectWeight(p) * 100) : null,
+      };
+    });
 
     // requirements grouped per project (its own demand), for the expandable Gantt rows
     const reqsByProject = new Map<number, Requirement[]>();
     for (const r of R) { if (r.end_date < axisFrom) continue; let arr = reqsByProject.get(r.project_id); if (!arr) { arr = []; reqsByProject.set(r.project_id, arr); } arr.push(r); }
     for (const arr of reqsByProject.values()) arr.sort((a, b) => (a.role || '').localeCompare(b.role || '') || (a.start_date < b.start_date ? -1 : 1));
 
-    const months = monthBuckets(axisFrom, dates[dates.length - 1]);
+    const months = monthBuckets(axisFrom, axisTo);
     const idx = new Map(months.map((m, i) => [m.key, i]));
     const n = months.length;
     const blank = () => new Array(n).fill(0);
@@ -286,7 +306,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     //   unfilled — by role: open role lines, plus requirements that nobody on the grid covers yet (the grid's
     //              "from demand" unassigned rows)
     //   need     — the project's whole demand, used to rank projects by the resources they require
-    const workdays = eachDay(axisFrom, dates[dates.length - 1]).filter((d) => !isWeekend(d));
+    const workdays = eachDay(axisFrom, axisTo).filter((d) => !isWeekend(d));
     const dayMonth = workdays.map((d) => idx.get(d.slice(0, 7)));
     const byProject = <T extends { project_id: number }>(items: T[]) => {
       const m = new Map<number, T[]>();
@@ -345,8 +365,9 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const totalUnfilled = months.map((_, i) => unfilledRows.reduce((s, r) => s + r.cells[i], 0));
     const totalNeeded = months.map((_, i) => totalSupply[i] + totalUnfilled[i]); // people assigned + roles still to fill
     const maxDemandCell = Math.max(1, ...demandRows.flatMap((r) => r.cells));
+    const idleCount = ganttRows.filter((r) => r.idle).length;
 
-    return { months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, reqsByProject };
+    return { idleCount, months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, reqsByProject };
   }, [reqs, allocs, roleLines, activeProjIds, engById, roles, projects]);
 
   // the project rows in the chosen order (ties fall back to start date, then job number)
@@ -355,18 +376,25 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const byStart = (a: GanttRow, b: GanttRow) => (a.from < b.from ? -1 : a.from > b.from ? 1 : (a.job_number || '~').localeCompare(b.job_number || '~'));
     const cmp: Record<SortKey, (a: GanttRow, b: GanttRow) => number> = {
       start: () => 0,
+      number: (a, b) => (a.job_number || '').localeCompare(b.job_number || '', undefined, { numeric: true, sensitivity: 'base' }),
       name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
       end: (a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : 0),
       resources: (a, b) => (a.peak - b.peak) || (a.total - b.total),
     };
     const dir = sort.desc ? -1 : 1;
-    return [...model.projectRows].sort((a, b) => (dir * cmp[sort.key](a, b)) || (sort.key === 'start' ? dir : 1) * byStart(a, b));
+    // by number: projects with no real job number yet (blank, or a placeholder like XXXX) stay at the bottom either way
+    const unnumbered = (r: GanttRow) => !/\d/.test(r.job_number || '');
+    const byDate = sort.key === 'start' || sort.key === 'end';
+    // idle projects have no dates: by date they sit below the dated ones (latest finished first)
+    const idleCmp = (a: GanttRow, b: GanttRow) => (a.idle !== b.idle ? (a.idle ? 1 : -1)
+      : a.idle && byDate ? ((b.lastEnd || '').localeCompare(a.lastEnd || '') || a.name.localeCompare(b.name)) : 0);
+    return [...model.projectRows].sort((a, b) => (byDate ? idleCmp(a, b) : 0) || (sort.key === 'number' && unnumbered(a) !== unnumbered(b) ? (unnumbered(a) ? 1 : -1) : 0) || (dir * cmp[sort.key](a, b)) || (sort.key === 'start' ? dir : 1) * byStart(a, b));
   }, [model, sort]);
 
   if (!loaded) return <div className="muted" style={{ padding: 24 }}>Loading pipeline overview…</div>;
-  if (!model) return <div className="muted" style={{ padding: 24 }}>No current or upcoming requirements, allocations or planned roles on any active project.</div>;
+  if (!model) return <div className="muted" style={{ padding: 24 }}>No projects yet (or all of them are archived).</div>;
 
-  const { months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, reqsByProject } = model;
+  const { idleCount, months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, reqsByProject } = model;
   const rowTotal = (cells: number[]) => cells.reduce((s, v) => s + v, 0);
 
   const demandBg = (v: number) => (v < 0.05 ? undefined : `rgba(31,99,167,${Math.min(0.82, 0.12 + (v / maxDemandCell) * 0.7)})`);
@@ -394,7 +422,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     <div className="po-page">
       <div className="po-head">
         <h2>Pipeline Overview</h2>
-        <span className="muted">Current and upcoming work · {fmtFull(span.from)} → {fmtFull(span.to)} · {projectRows.length} project{projectRows.length === 1 ? '' : 's'} · monthly FTE, weekends excluded</span>
+        <span className="muted">Current and upcoming work · {fmtFull(span.from)} → {fmtFull(span.to)} · {projectRows.length} project{projectRows.length === 1 ? '' : 's'}{idleCount ? <> · <b className="po-idlecount" title="Projects that aren't archived but have no requirements, allocations or planned roles from this week on">{idleCount} with nothing planned</b></> : null} · monthly FTE, weekends excluded</span>
         <span className="po-ctrls">
           <label className="po-sort" title="Order of the project rows">
             <span>Sort by</span>
