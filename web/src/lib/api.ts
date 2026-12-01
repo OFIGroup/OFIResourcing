@@ -62,6 +62,9 @@ export interface Allocation {
   engineer_name?: string; project_name?: string; job_number?: string | null; project_color?: string | null; category?: string | null;
 }
 export interface Role { id: number; name: string; sort_order: number; }
+// A planned role on a project's allocation grid. engineer_id null = still open (unfilled): `weeks` then holds
+// the % of one person needed per week (keyed by the Monday). Once filled, the hours live on allocations.
+export interface RoleLine { id: number; project_id: number; role: string; engineer_id: number | null; weeks: Record<string, number>; }
 export interface Roster { id: number; project_id: number; cycle_weeks: number; on_days: string; anchor_date: string; }
 export interface RosterMember {
   id: number; roster_id: number; engineer_id: number; engineer_name?: string;
@@ -179,6 +182,14 @@ export const api = {
   mergeRole: (id: number, intoId: number) => req<{ allocations: number; requirements: number }>('POST', `/roles/${id}/merge`, { into: intoId }),
   reorderRoles: (ids: number[]) => req<Role[]>('POST', '/roles/reorder', { ids }),
   deleteRole: (id: number) => req<void>('DELETE', `/roles/${id}`),
+
+  roleLines: (projectId?: number) => req<RoleLine[]>('GET', `/role-lines${projectId ? `?project_id=${projectId}` : ''}`),
+  createRoleLine: (project_id: number, role: string) => req<RoleLine>('POST', '/role-lines', { project_id, role }),
+  deleteRoleLine: (id: number) => req<{ ok: boolean }>('DELETE', `/role-lines/${id}`),
+  setRoleLineWeeks: (cells: { line_id: number; week_start: string; percent: number }[]) => req<{ count: number }>('POST', '/role-lines/set-weeks', { cells }),
+  assignRoleLine: (id: number, engineer_id: number) => req<RoleLine>('POST', `/role-lines/${id}/assign`, { engineer_id }),
+  /** take a resource off a project but keep the role open, with their hours left on it */
+  releaseToRoleLine: (project_id: number, engineer_id: number, role: string | null) => req<RoleLine>('POST', '/role-lines/release', { project_id, engineer_id, role }),
 
   requirements: (projectId?: number) => req<Requirement[]>('GET', `/requirements${projectId ? `?project_id=${projectId}` : ''}`),
   createRequirement: (r: Partial<Requirement>) => req<Requirement>('POST', '/requirements', r),

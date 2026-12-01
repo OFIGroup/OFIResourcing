@@ -172,6 +172,19 @@ export function buildWorkbook() {
   for (const d of delays) delayRows.push([d.job_number, d.project_name, serial(d.from_date), d.days, d.mode]);
   appendSheet(wb, 'Delays', delayRows, [2], []);
 
+  // ---- Role Lines (planned roles on the allocation grid: open ones carry weekly hours, filled ones name who) ----
+  const lineRows = [['Job Number', 'Project', 'Line', 'Role', 'Filled By', 'Week Start', 'Percent (whole number)']];
+  const lineWeeks = db.prepare('SELECT * FROM role_line_weeks WHERE line_id = ? AND percent > 0 ORDER BY week_start');
+  for (const l of db.prepare(`SELECT l.*, p.job_number, p.name AS project_name, e.name AS engineer_name
+                              FROM role_lines l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN engineers e ON e.id = l.engineer_id
+                              ORDER BY p.job_number, p.name, l.id`).all()) {
+    const head = [l.job_number, l.project_name, l.id, l.role, l.engineer_name || null];
+    const weeks = l.engineer_id ? [] : lineWeeks.all(l.id);
+    if (!weeks.length) lineRows.push([...head, null, null]);
+    for (const w of weeks) lineRows.push([...head, serial(w.week_start), w.percent]);
+  }
+  appendSheet(wb, 'Role Lines', lineRows, [5], []);
+
   return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Allocation, api, isProspect, Project, projectWeight, Requirement } from '../lib/api';
+import { Allocation, api, isProspect, Project, projectWeight, Requirement, RoleLine } from '../lib/api';
 import { addDays, diffDays, fmtFull, fmtMonth, parseISO, todayISO } from '../lib/dates';
 import { textWidth } from '../lib/measure';
 
@@ -16,7 +16,7 @@ function isLight(hex: string): boolean {
 }
 
 const WIDE_FROM = '2024-01-01';
-const WIDE_TO = '2030-12-31';
+const WIDE_TO = '2035-12-31';
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 interface Mon { firstISO: string; label: string; year: number; days: number; firstOfYear: boolean; }
@@ -41,11 +41,12 @@ function monthList(fromISO: string, toISO: string): Mon[] {
 export function PipelineReport({ projects, onClose }: { projects: Project[]; onClose: () => void }) {
   const [reqs, setReqs] = useState<Requirement[]>([]);
   const [allocs, setAllocs] = useState<Allocation[]>([]);
+  const [roleLines, setRoleLines] = useState<RoleLine[]>([]);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    Promise.all([api.requirements(), api.allocations(WIDE_FROM, WIDE_TO)])
-      .then(([r, a]) => { setReqs(r); setAllocs(a); })
+    Promise.all([api.requirements(), api.allocations(WIDE_FROM, WIDE_TO), api.roleLines()])
+      .then(([r, a, l]) => { setReqs(r); setAllocs(a); setRoleLines(l); })
       .catch(() => {})
       .finally(() => setLoaded(true));
   }, []);
@@ -66,6 +67,8 @@ export function PipelineReport({ projects, onClose }: { projects: Project[]; onC
     };
     for (const r of reqs) if (r.start_date && r.end_date) grow(r.project_id, r.start_date, r.end_date);
     for (const a of allocs) if (a.start_date && a.end_date) grow(a.project_id, a.start_date, a.end_date);
+    // open (unfilled) role hours planned on the allocation grid also put a project on the pipeline
+    for (const l of roleLines) if (l.engineer_id == null) for (const [wk, pct] of Object.entries(l.weeks)) if (pct > 0) grow(l.project_id, wk, addDays(wk, 4));
 
     // pipeline = active projects whose work runs on/after today, earliest-starting first
     const rows = [...span.entries()]
@@ -85,7 +88,7 @@ export function PipelineReport({ projects, onClose }: { projects: Project[]; onC
     const total = diffDays(axisStart, axisEnd) + 1;
 
     return { rows, months, axisStart, axisEnd, total, today };
-  }, [projects, reqs, allocs]);
+  }, [projects, reqs, allocs, roleLines]);
 
   const pctOf = (fromISO: string, d: string, total: number) => (diffDays(fromISO, d) / total) * 100;
 

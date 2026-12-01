@@ -1,5 +1,5 @@
-import { Allocation, Engineer, Leave, Requirement, Unavailability } from './api';
-import { isWorkingDay, parseWorkDays } from './dates';
+import { Allocation, Engineer, Leave, Requirement, RoleLine, Unavailability } from './api';
+import { isWorkingDay, parseWorkDays, startOfWeek } from './dates';
 
 export const NO_ROLE = '(unspecified)';
 const EPS = 0.01;
@@ -28,8 +28,9 @@ export interface DemandDay {
   date: string;
   alloc: Record<string, number>; // effective FTE by role
   allocTotal: number;
-  reqByRole: Record<string, number>;
+  reqByRole: Record<string, number>; // what the project needs: the larger of the requirement and what the grid holds
   reqTotal: number;
+  open: Record<string, number>;      // open (unfilled) role-line FTE by role
   under: boolean;                // short on the total OR on any individual role (gold or red)
   status: DemandStatus;
 }
@@ -57,9 +58,11 @@ export function computeProjectDemand(opts: {
   allocations: Allocation[];     // already filtered to the project
   requirements: Requirement[];
   avail: (engineerId: number, iso: string) => number;
+  lines?: RoleLine[];            // the project's role lines from the allocation grid
   focusRole?: string | null;     // when set, "under" reflects only this role's staffing
 }): DemandResult {
   const { days, allocations, requirements, avail, focusRole } = opts;
+  const openLines = (opts.lines || []).filter((l) => l.engineer_id == null);
   const roleSet = new Set<string>();
   for (const a of allocations) roleSet.add(a.role || NO_ROLE);
   const roles = [...roleSet].sort();
@@ -76,14 +79,31 @@ export function computeProjectDemand(opts: {
       alloc[role] = (alloc[role] || 0) + fte;
       allocTotal += fte;
     }
-    const reqByRole: Record<string, number> = {};
-    let reqTotal = 0;
+    const asked: Record<string, number> = {}; // the requirements as entered
     for (const r of requirements) {
       if (r.start_date > date || r.end_date < date) continue;
       const role = r.role || NO_ROLE;
-      reqByRole[role] = (reqByRole[role] || 0) + r.required_fte;
-      reqTotal += r.required_fte;
+      asked[role] = (asked[role] || 0) + r.required_fte;
     }
+    const open: Record<string, number> = {};
+    if (openLines.length) {
+      const wk = startOfWeek(date);
+      for (const l of openLines) { const v = (l.weeks[wk] || 0) / 100; if (v > 0) open[l.role] = (open[l.role] || 0) + v; }
+    }
+    // Whatever is on the allocation grid is needed, so a role's demand is the larger of its requirement and
+    // the people + open role hours the grid holds for it. An "any role" requirement is met by whatever the
+    // grid holds beyond the role-specific requirements.
+    const reqByRole: Record<string, number> = {};
+    let reqTotal = 0, extra = 0;
+    for (const role of new Set([...Object.keys(asked), ...Object.keys(alloc), ...Object.keys(open)])) {
+      if (role === NO_ROLE) continue;
+      const onGrid = (alloc[role] || 0) + (open[role] || 0), ask = asked[role] || 0;
+      const need = Math.max(ask, onGrid);
+      extra += Math.max(0, onGrid - ask);
+      if (need > 0) { reqByRole[role] = need; reqTotal += need; }
+    }
+    const anyNeedFte = Math.max(alloc[NO_ROLE] || 0, (asked[NO_ROLE] || 0) - extra);
+    if (anyNeedFte > 0) { reqByRole[NO_ROLE] = anyNeedFte; reqTotal += anyNeedFte; }
     maxFte = Math.max(maxFte, allocTotal, reqTotal);
 
     let status: DemandStatus;
@@ -110,7 +130,7 @@ export function computeProjectDemand(opts: {
       status = worstShort > EPS ? statusFromGap(-worstShort) : statusFromGap(allocTotal - reqTotal);
     }
     const under = status === 'short' || status === 'low';
-    return { date, alloc, allocTotal, reqByRole, reqTotal, under, status };
+    return { date, alloc, allocTotal, reqByRole, reqTotal, open, under, status };
   });
 
   return { roles, days: out, maxFte };

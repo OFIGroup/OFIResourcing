@@ -56,7 +56,7 @@ allocationsRouter.patch('/:id', requireEditor, (req, res) => {
 // Set a resource's allocation to a project for ONE week (Mon–Sun) to `percent`. Clears the resource's
 // existing coverage of that week (splitting/trimming straddling ranges), then inserts a single Mon–Sun
 // allocation at the new percent (or nothing if 0). Runs inside the caller's transaction.
-function setWeekOnce(eng, proj, wkStart, pct, role, email) {
+export function setWeekOnce(eng, proj, wkStart, pct, role, email) {
   const [y, m, d] = wkStart.split('-').map(Number);
   const wkEnd = new Date(Date.UTC(y, m - 1, d) + 6 * 86400000).toISOString().slice(0, 10); // Sunday
   const overlapping = db.prepare(
@@ -88,7 +88,7 @@ const plusDay = (iso) => { const [y, m, d] = iso.split('-').map(Number); return 
 
 // Merge contiguous allocations with identical attributes for one engineer+project into single records,
 // so week-by-week grid edits don't leave many identical fragments. Runs inside the caller's transaction.
-function coalesce(projId, engId) {
+export function coalesce(projId, engId) {
   const rows = db.prepare(`SELECT * FROM allocations WHERE project_id=? AND engineer_id=? AND start_date IS NOT NULL AND end_date IS NOT NULL ORDER BY start_date, end_date`).all(projId, engId);
   const same = (a, b) => (a.role || '') === (b.role || '') && a.percent === b.percent && (a.task_name || '') === (b.task_name || '')
     && (a.percent_complete || 0) === (b.percent_complete || 0) && (a.status || '') === (b.status || '') && (a.comments || '') === (b.comments || '') && (a.predecessors || '') === (b.predecessors || '');

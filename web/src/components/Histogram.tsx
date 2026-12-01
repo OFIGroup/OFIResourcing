@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Allocation, api, compareProjects, Engineer, Leave, Project, projectWeights, Requirement, Role, Unavailability } from '../lib/api';
+import { Allocation, api, compareProjects, Engineer, Leave, Project, projectWeights, Requirement, Role, RoleLine, Unavailability } from '../lib/api';
 import { addDays, diffDays, eachDay, fmtFull, fmtMonth, isoWeekday, isWeekend, parseISO, parseWorkDays, todayISO } from '../lib/dates';
 import { buildAvailability, computeProjectDemand, NO_ROLE } from '../lib/resource';
+import { buildProjectPlan, runsOf } from '../lib/plan';
 import { BulkRequirementsModal } from './BulkRequirementsModal';
 import { ShiftDelayModal } from './ShiftDelayModal';
 import { AllocationModal } from './AllocationModal';
@@ -20,7 +21,7 @@ function shadeFor(hex: string, status: 'under' | 'met' | 'over'): string {
   return status === 'under' ? mix(0.64, 255, 255, 255) : mix(0.42, 0, 0, 0); // toward white / black
 }
 const WIDE_FROM = '2025-01-01';
-const WIDE_TO = '2028-12-31';
+const WIDE_TO = '2040-12-31';
 const SIDE_W = 300; // left label column — shared by chart, requirements board & crew so dates line up
 
 // month tick marks (x in px from `from`) for a Gantt axis
@@ -68,6 +69,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   }, []);
   const [allAllocations, setAllAllocations] = useState<Allocation[]>([]); // all projects (to judge availability)
   const [requirements, setRequirements] = useState<Requirement[]>([]);
+  const [roleLines, setRoleLines] = useState<RoleLine[]>([]); // the project's role lines from the allocation grid
   const [leave, setLeave] = useState<Leave[]>([]);
   const [unavail, setUnavail] = useState<Unavailability[]>([]);
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -84,11 +86,13 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
       api.requirements(projectId),
       api.leave(WIDE_FROM, WIDE_TO),
       api.unavailability(WIDE_FROM, WIDE_TO),
-    ]).then(([a, r, l, u]) => {
+      api.roleLines(projectId),
+    ]).then(([a, r, l, u, rl]) => {
       setAllAllocations(a);
       setRequirements(r);
       setLeave(l);
       setUnavail(u);
+      setRoleLines(rl);
     });
   };
   useEffect(loadAll, [projectId]);
@@ -98,20 +102,28 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     [allAllocations, projectId]
   );
 
-  // project span from allocations + requirements
+  // open (unfilled) role lines of this project that have hours, and the dates those hours cover
+  const openLines = useMemo(() => roleLines.filter((l) => l.project_id === projectId && l.engineer_id == null && Object.values(l.weeks).some((v) => v > 0)), [roleLines, projectId]);
+  const lineDates = useMemo(() => {
+    const ds: string[] = [];
+    for (const l of openLines) for (const [wk, pct] of Object.entries(l.weeks)) if (pct > 0) ds.push(wk, addDays(wk, 4));
+    return ds;
+  }, [openLines]);
+
+  // project span from allocations + requirements + open role hours
   const span = useMemo(() => {
-    const dates: string[] = [];
+    const dates: string[] = [...lineDates];
     for (const a of allocations) { if (a.start_date) dates.push(a.start_date); if (a.end_date) dates.push(a.end_date); }
     for (const r of requirements) { dates.push(r.start_date, r.end_date); }
     if (!dates.length) return null;
     dates.sort();
     return { from: dates[0], to: dates[dates.length - 1] };
-  }, [allocations, requirements]);
+  }, [allocations, requirements, lineDates]);
 
   // one calendar axis for all three sections (chart, requirements, crew) so dates align.
   // zoom: day/week/month = fixed px-per-day (scrolls); fitWidth/fitData = scale to the panel (no scroll).
   const axis = useMemo<Axis>(() => {
-    const ds: string[] = [];
+    const ds: string[] = [...lineDates];
     for (const a of allocations) { if (a.start_date) ds.push(a.start_date); if (a.end_date) ds.push(a.end_date); }
     for (const r of requirements) { ds.push(r.start_date, r.end_date); }
     const today = todayISO();
@@ -130,24 +142,42 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
       barW: (s: string, e: string) => Math.max(6, (diffDays(s, e) + 1) * DAY_W),
       ticks: monthTicks(from, to, DAY_W),
     };
-  }, [allocations, requirements, zoom, containerW]);
+  }, [allocations, requirements, lineDates, zoom, containerW]);
 
   const days = useMemo(() => eachDay(axis.from, axis.to).filter((d) => !isWeekend(d)), [axis]);
 
   const avail = useMemo(() => buildAvailability(engineers, leave, unavail), [engineers, leave, unavail]);
   const demand = useMemo(
-    () => computeProjectDemand({ days, allocations, requirements, avail, focusRole }),
-    [days, allocations, requirements, avail, focusRole]
+    () => computeProjectDemand({ days, allocations, requirements, avail, lines: openLines, focusRole }),
+    [days, allocations, requirements, avail, openLines, focusRole]
   );
+
+  // What the allocation grid holds BEYOND the requirements entered here: people assigned and open role hours
+  // that no requirement accounts for. Listed under "Required resources" so the grid's plan shows up as demand.
+  const gridPlanned = useMemo(() => {
+    const plans = buildProjectPlan(days, requirements, allocations, openLines);
+    const order = new Map(roles.map((r, i) => [r.name, i]));
+    const engName = new Map(engineers.map((e) => [e.id, e.name]));
+    const out: { role: string; assigned: { start: string; end: string; fte: number }[]; open: { start: string; end: string; fte: number }[]; people: string[] }[] = [];
+    for (const [role, p] of plans) {
+      if (focusRole && role !== focusRole) continue;
+      const assigned = runsOf(days, p.extraAlloc), open = runsOf(days, p.extraOpen);
+      if (!assigned.length && !open.length) continue;
+      const people = [...new Set(allocations.filter((a) => (a.role || NO_ROLE) === role).map((a) => engName.get(a.engineer_id) || '—'))].sort((a, b) => a.localeCompare(b));
+      out.push({ role, assigned, open, people: assigned.length ? people : [] });
+    }
+    return out.sort((a, b) => (order.get(a.role) ?? 999) - (order.get(b.role) ?? 999) || a.role.localeCompare(b.role));
+  }, [days, requirements, allocations, openLines, roles, engineers, focusRole]);
 
   // roles present in this project (requirements or allocations), in precedence order — for the focus dropdown
   const projectRoles = useMemo(() => {
     const set = new Set<string>();
     for (const r of requirements) set.add(r.role || NO_ROLE);
     for (const a of allocations) if (a.role) set.add(a.role);
+    for (const l of openLines) set.add(l.role);
     const order = new Map(roles.map((r, i) => [r.name, i]));
     return [...set].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999) || a.localeCompare(b));
-  }, [requirements, allocations, roles]);
+  }, [requirements, allocations, openLines, roles]);
 
   const visibleReqs = useMemo(
     () => (focusRole ? requirements.filter((r) => (r.role || NO_ROLE) === focusRole) : requirements),
@@ -329,8 +359,8 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
 
       <div className="hist-body">
         <div className="hist-chart-wrap">
-          {allocations.length === 0 && requirements.length === 0 ? (
-            <div className="muted" style={{ padding: 30 }}>No scheduled allocations or requirements for this project yet.</div>
+          {allocations.length === 0 && requirements.length === 0 && openLines.length === 0 ? (
+            <div className="muted" style={{ padding: 30 }}>No scheduled allocations, planned roles or requirements for this project yet.</div>
           ) : (
             <svg width={PAD_L + chartW + 12} height={chartH + PAD_T + PAD_B} className="hist-svg">
               {/* y gridlines */}
@@ -384,7 +414,6 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
               <>
                 <span className="leg"><span className="sw" style={{ background: shadeFor(roleColor(focusRole), 'under') }} /> under-allocated</span>
                 <span className="leg"><span className="sw" style={{ background: roleColor(focusRole) }} /> adequately staffed</span>
-                <span className="leg"><span className="sw" style={{ background: shadeFor(roleColor(focusRole), 'over') }} /> over-allocated</span>
               </>
             ) : (
               stackRoles.map((r) => (
@@ -393,7 +422,6 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
             )}
             <span className="leg"><span className="sw line" /> Required (FTE)</span>
             {!focusRole && <span className="leg"><span className="sw" style={{ background: 'rgba(226,59,59,.3)' }} /> Under-resourced day</span>}
-            {!focusRole && <span className="leg"><span className="sw" style={{ background: 'rgba(43,51,64,.3)' }} /> Over-allocated day</span>}
           </div>
         </div>
 
@@ -406,7 +434,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
             <h3>Required resources</h3>
             {canEdit && <button className="btn" onClick={() => setBulkOpen(true)}>⤒ Paste from spreadsheet</button>}
           </div>
-          <div className="hint">Each row is a required role. Drag a bar to move it, drag its edges to extend/shorten, <b>Ctrl+drag to duplicate</b>, and drag the blank strip at the bottom to add a new one. Edit the role/FTE on the left; <b>×</b> deletes. Assign an available resource beside each bar.</div>
+          <div className="hint">Whatever is on the allocation grid counts as demand: the <b>Required</b> line is the larger of the requirements below and the people + open roles on the grid, and anything the grid holds beyond the requirements is listed under them. Each row is a required role. Drag a bar to move it, drag its edges to extend/shorten, <b>Ctrl+drag to duplicate</b>, and drag the blank strip at the bottom to add a new one. Edit the role/FTE on the left; <b>×</b> deletes. Assign an available resource beside each bar.</div>
           <div className="rqb-legend">Bar shade shows staffing:
             <span><i className="sw" style={{ background: 'rgb(178,193,212)' }} />under-allocated</span>
             <span><i className="sw" style={{ background: '#4e79a7' }} />adequately staffed</span>
@@ -417,6 +445,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
             availableFor={availableFor} allocatedForReq={allocatedForReq} assigneesForReq={assigneesForReq} onAssign={(r, eng, pct) => assign(r, eng, pct)}
             onUpdate={updateRequirement} onDelete={removeRequirement}
             onAdd={(role, fte, start, end) => bulkAddRequirements([{ role, fte: String(fte), start, end }])}
+            planned={gridPlanned}
           />
         </div>
       )}
@@ -476,7 +505,10 @@ interface BoardDraft { id: number; start: string; end: string; copy: boolean; }
 type DragMode = 'move' | 'resize-l' | 'resize-r';
 
 // Combined board with draggable bars: move / resize / Ctrl-duplicate / delete / drag-to-add.
-function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis, availableFor, allocatedForReq, assigneesForReq, onAssign, onUpdate, onDelete, onAdd }: {
+interface PlannedRow { role: string; assigned: { start: string; end: string; fte: number }[]; open: { start: string; end: string; fte: number }[]; people: string[]; }
+
+function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis, availableFor, allocatedForReq, assigneesForReq, onAssign, onUpdate, onDelete, onAdd, planned }: {
+  planned: PlannedRow[]; // what the allocation grid holds beyond the requirements — read-only rows
   requirements: Requirement[]; roleColor: (role: string) => string; canEdit: boolean; roleOptions: string[]; axis: Axis;
   availableFor: (r: Requirement) => AvailOpt[]; allocatedForReq: (r: Requirement) => number;
   assigneesForReq: (r: Requirement) => { id: number; name: string; fte: number }[];
@@ -550,7 +582,7 @@ function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis
           {ticks.map((t, i) => <span key={i} className="rq-month" style={{ left: t.x }}>{t.label}</span>)}
         </div>
       </div>
-      {!requirements.length && <div className="muted" style={{ padding: '8px 10px' }}>No requirements yet — drag the strip below to add one, or paste a table.</div>}
+      {!requirements.length && !planned.length && <div className="muted" style={{ padding: '8px 10px' }}>No requirements yet — drag the strip below to add one, or paste a table.</div>}
       {sorted.map((r) => {
         const eff = draft && draft.id === r.id ? { start: draft.start, end: draft.end } : { start: r.start_date, end: r.end_date };
         return (
@@ -559,6 +591,35 @@ function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis
             dragging={draft?.id === r.id} copy={!!(draft?.id === r.id && draft.copy)} canEdit={canEdit} roleOptions={roleOptions}
             onAssign={(eng, pct) => onAssign(r, eng, pct)} onUpdate={onUpdate} onDelete={onDelete}
             beginDrag={(e, mode) => beginDrag(e, r, mode)} />
+        );
+      })}
+      {planned.map((p) => {
+        const both = p.assigned.length > 0 && p.open.length > 0;
+        const H = both ? 58 : 40;
+        const color = roleColor(p.role);
+        const peak = (rs: { fte: number }[]) => Math.max(0, ...rs.map((x) => x.fte));
+        return (
+          <div className="rqb-row rqb-planned" key={'grid-' + p.role}>
+            <div className="rqb-side">
+              <div className="rqb-edit"><b className="rqb-planrole">{p.role === NO_ROLE ? '(unspecified)' : p.role}</b><span className="rqb-gridtag" title="Planned on the Allocation grid, with no requirement entered here for it. Change it on the Allocation grid.">from allocation grid</span></div>
+              <div className="rqb-assignees">
+                {p.assigned.length > 0 && <span className="staff-gap met">assigned up to {peak(p.assigned).toFixed(1)} FTE</span>}
+                {p.open.length > 0 && <span className="staff-gap under">unfilled up to {peak(p.open).toFixed(1)} FTE</span>}
+              </div>
+              {p.people.length > 0 && <div className="rqb-assignees">{p.people.map((n) => <span key={n} className="rqb-chip">{n}</span>)}</div>}
+            </div>
+            <div className="rqb-track" style={{ width: W, height: H }}>
+              {ticks.map((t, i) => <div key={i} className="rq-gl" style={{ left: t.x }} />)}
+              {p.assigned.map((b, i) => (
+                <div key={'a' + i} className="rq-bar rqb-planbar" style={{ left: x(b.start), width: barW(b.start, b.end), top: both ? 8 : 11, background: color }}
+                  title={`${b.fte} FTE assigned on the allocation grid · ${b.start} → ${b.end}`}>{b.fte} FTE</div>
+              ))}
+              {p.open.map((b, i) => (
+                <div key={'o' + i} className="rq-bar rqb-planbar open" style={{ left: x(b.start), width: barW(b.start, b.end), top: both ? 32 : 11 }}
+                  title={`${b.fte} FTE unfilled — an open role on the allocation grid · ${b.start} → ${b.end}`}>{b.fte} FTE unfilled</div>
+              ))}
+            </div>
+          </div>
         );
       })}
       {canEdit && (

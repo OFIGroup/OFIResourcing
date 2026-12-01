@@ -17,7 +17,7 @@ import { ProgramOverview } from './components/ProgramOverview';
 import { PipelineReport } from './components/PipelineReport';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.4';
+export const APP_VERSION = '2.5';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -322,7 +322,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
           <span className="app-version" title="App version">v{APP_VERSION}</span>
         </div>
         <div className="btn-group" style={{ marginLeft: 14 }}>
-          <button className={view === 'timeline' ? 'active' : ''} onClick={() => setView('timeline')}>Timeline</button>
+          <button className={view === 'timeline' ? 'active' : ''} onClick={() => setView('timeline')}>Resource Timeline</button>
           <button className={view === 'demand' ? 'active' : ''} onClick={() => setView('demand')}>Project demand</button>
           <button className={view === 'grid' ? 'active' : ''} onClick={() => setView('grid')}>Allocation grid</button>
           {canEdit && <button className={view === 'overview' ? 'active' : ''} onClick={() => setView('overview')} title="Pipeline of work — resourcing demand across all projects over time">Pipeline Overview</button>}

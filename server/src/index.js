@@ -13,6 +13,7 @@ import { allocationsRouter, coalesceAll } from './routes/allocations.js';
 import { leaveRouter } from './routes/leave.js';
 import { requirementsRouter } from './routes/requirements.js';
 import { rolesRouter } from './routes/roles.js';
+import { roleLinesRouter } from './routes/roleLines.js';
 import { unavailabilityRouter } from './routes/unavailability.js';
 import { miscRouter } from './routes/misc.js';
 import { importResourcing } from './lib/import-xlsx.js';
@@ -45,6 +46,7 @@ app.use('/api/allocations', allocationsRouter);
 app.use('/api/leave', leaveRouter);
 app.use('/api/requirements', requirementsRouter);
 app.use('/api/roles', rolesRouter);
+app.use('/api/role-lines', roleLinesRouter);
 app.use('/api/unavailability', unavailabilityRouter);
 app.use('/api', miscRouter);
 

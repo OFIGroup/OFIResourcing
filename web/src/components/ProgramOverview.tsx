@@ -1,20 +1,22 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type Ref } from 'react';
-import { Allocation, api, Engineer, isProspect, Manager, Project, projectWeight, projectWeights, Requirement, Role } from '../lib/api';
-import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, todayISO } from '../lib/dates';
+import { Allocation, api, Engineer, isProspect, Manager, Project, projectWeight, projectWeights, Requirement, Role, RoleLine } from '../lib/api';
+import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, startOfWeek, todayISO } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
 import { textWidth } from '../lib/measure';
+import { buildProjectPlan } from '../lib/plan';
 
 // measured in bold so the estimate errs wide (the job number is bold; a too-narrow track would clip the label)
 const PLABEL_FONT = 'bold 11px "Helvetica Neue", Helvetica, Arial, sans-serif';
 
 const WIDE_FROM = '2024-01-01';
-const WIDE_TO = '2030-12-31';
+const WIDE_TO = '2035-12-31';
 const UNSPEC = '(unspecified)';
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 interface Month { key: string; label: string; year: number; workdays: number; firstOfYear: boolean; }
 
-// Build consecutive month buckets spanning fromISO..toISO, each with its Mon–Fri working-day count.
+// Build consecutive month buckets spanning fromISO..toISO, each with its Mon–Fri working-day count. The first
+// bucket only counts working days from fromISO on (the overview starts part-way through the current month).
 function monthBuckets(fromISO: string, toISO: string): Month[] {
   const out: Month[] = [];
   let y = parseISO(fromISO).getUTCFullYear(), m = parseISO(fromISO).getUTCMonth();
@@ -24,7 +26,7 @@ function monthBuckets(fromISO: string, toISO: string): Month[] {
     const first = `${key}-01`;
     const lastDay = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
     let wd = 0;
-    for (const d of eachDay(first, `${key}-${pad2(lastDay)}`)) if (!isWeekend(d)) wd++;
+    for (const d of eachDay(guard === 0 ? fromISO : first, `${key}-${pad2(lastDay)}`)) if (!isWeekend(d)) wd++;
     out.push({ key, label: fmtMonth(first), year: y, workdays: wd, firstOfYear: m === 0 });
     if (key === end) break;
     m++; if (m > 11) { m = 0; y++; }
@@ -42,13 +44,36 @@ const SUM_W = 64;    // Σ total column
 // shown after a future prospect's name on its bar
 const confNote = (r: { conf: number | null }) => (r.conf != null ? ` · ${r.conf}% confidence` : '');
 
-interface GanttRow { id: number; job_number: string | null; name: string; color: string; from: string; to: string; conf: number | null; /* confidence %, future prospects only */ }
+interface GanttRow {
+  id: number; job_number: string | null; name: string; color: string; from: string; to: string;
+  conf: number | null; // confidence %, future prospects only
+  peak: number;        // most FTE the project needs in any one month, from now on
+  total: number;       // FTE-months it needs in all, from now on
+}
+
+// How the project rows of the Gantt can be ordered.
+type SortKey = 'start' | 'name' | 'end' | 'resources';
+const SORTS: { key: SortKey; label: string; desc: boolean /* default direction */ }[] = [
+  { key: 'start', label: 'Start date', desc: false },
+  { key: 'name', label: 'Project name', desc: false },
+  { key: 'end', label: 'End date', desc: false },
+  { key: 'resources', label: 'Resources required', desc: true },
+];
+const SORT_STORE = 'ofi_po_sort';
+function storedSort(): { key: SortKey; desc: boolean } {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_STORE) || 'null');
+    if (v && SORTS.some((o) => o.key === v.key)) return { key: v.key, desc: !!v.desc };
+  } catch { /* ignore */ }
+  return { key: 'start', desc: false };
+}
 
 // Portfolio Gantt on the SAME month geometry as the matrix: each bar is positioned by month-fraction so
 // its edges land on the month columns below. Clicking a project expands its own requirement bars beneath
 // it. Horizontal scroll is synced with the matrix; the whole section collapses via its header chevron.
-function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggleProject, onEditProject, onOpenDemand, collapsed, onToggleSection, scrollRef, onScroll }: {
+function ProjectsGantt({ rows, months, monthW, reqsByProject, noteOf, expanded, onToggleProject, onEditProject, onOpenDemand, collapsed, onToggleSection, scrollRef, onScroll }: {
   rows: GanttRow[]; months: Month[]; monthW: number; reqsByProject: Map<number, Requirement[]>;
+  noteOf: (r: GanttRow) => string; // text shown after the project name on its bar
   expanded: Set<number>; onToggleProject: (id: number) => void; onEditProject: (id: number) => void;
   onOpenDemand: (id: number) => void;
   collapsed: boolean; onToggleSection: () => void;
@@ -69,7 +94,7 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
   // label stays readable (overhanging in dark text) while any of its bar is on screen, then leaves with it.
   const labelTrackW = (r: GanttRow) => {
     const barW = Math.max(4, xT(addDays(r.to, 1)) - xT(r.from));
-    const textW = textWidth(`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${confNote(r)}`, PLABEL_FONT) + 18;
+    const textW = textWidth(`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${noteOf(r)}`, PLABEL_FONT) + 18;
     return Math.max(0, Math.min(rowW - SIDE - xT(r.from), barW + textW));
   };
   return (
@@ -103,12 +128,12 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, expanded, onToggle
                     (as on the Timeline). It is drawn twice in the same place: dark underneath, and white inside
                     the bar (which clips it) — so text is white on the bar and dark where it runs past the end. */}
                 <div className="pg-labelbox" style={{ left: SIDE + xT(r.from), width: labelTrackW(r) }}>
-                  <span className="pg-plabel dark">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{confNote(r)}</span>
+                  <span className="pg-plabel dark">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{noteOf(r)}</span>
                 </div>
                 <div className="pg-bar pg-pbar" style={{ left: SIDE + xT(r.from), width: Math.max(4, xT(addDays(r.to, 1)) - xT(r.from)), background: r.color }}
-                  title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}${r.conf != null ? `\nFuture prospect — its FTE is counted at ${r.conf}%` : ''}`}>
+                  title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}\n${fmtFull(r.from)} → ${fmtFull(r.to)}${r.conf != null ? `\nFuture prospect — its FTE is counted at ${r.conf}%` : ''}\nResources required from now on: peak ${r.peak.toFixed(1)} FTE · ${r.total.toFixed(1)} FTE-months`}>
                   <div className="pg-ptrack" style={{ width: labelTrackW(r) }}>
-                    <span className="pg-plabel">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{confNote(r)}</span>
+                    <span className="pg-plabel">{r.job_number ? <><b>{r.job_number}</b> · </> : null}{r.name}{noteOf(r)}</span>
                   </div>
                 </div>
               </div>
@@ -146,6 +171,7 @@ interface Props {
 export function ProgramOverview({ engineers, projects, roles, canSeeRates = false, onUpdateProject, onOpenDemand, flash }: Props) {
   const [reqs, setReqs] = useState<Requirement[]>([]);
   const [allocs, setAllocs] = useState<Allocation[]>([]);
+  const [roleLines, setRoleLines] = useState<RoleLine[]>([]); // planned roles from the allocation grid
   const [managers, setManagers] = useState<Manager[]>([]);
   const [editProject, setEditProject] = useState<Project | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -160,6 +186,11 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
 
   // zoom + section collapse + per-project expand state
   const [monthW, setMonthW] = useState(MONTH_W);
+  const [sort, setSort] = useState(storedSort); // order of the project rows; remembered between visits
+  const changeSort = (next: { key: SortKey; desc: boolean }) => {
+    setSort(next);
+    try { localStorage.setItem(SORT_STORE, JSON.stringify(next)); } catch { /* ignore */ }
+  };
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [showProjects, setShowProjects] = useState(true);
   const [showDemand, setShowDemand] = useState(true);
@@ -167,8 +198,8 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   const toggleProject = (id: number) => setExpanded((s) => { const nx = new Set(s); nx.has(id) ? nx.delete(id) : nx.add(id); return nx; });
 
   useEffect(() => {
-    Promise.all([api.requirements(), api.allocations(WIDE_FROM, WIDE_TO)])
-      .then(([r, a]) => { setReqs(r); setAllocs(a); })
+    Promise.all([api.requirements(), api.allocations(WIDE_FROM, WIDE_TO), api.roleLines()])
+      .then(([r, a, l]) => { setReqs(r); setAllocs(a); setRoleLines(l); })
       .catch((e) => flash((e as Error).message, true))
       .finally(() => setLoaded(true));
     api.managers().then(setManagers).catch(() => {});
@@ -185,12 +216,25 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   const model = useMemo(() => {
     const R = reqs.filter((r) => activeProjIds.has(r.project_id) && r.start_date && r.end_date);
     const A = allocs.filter((a) => activeProjIds.has(a.project_id) && a.start_date && a.end_date);
+    // open (unfilled) role lines from the allocation grid: hours a project needs that nobody is assigned to yet
+    const L = roleLines
+      .filter((l) => l.engineer_id == null && activeProjIds.has(l.project_id))
+      .map((l) => ({ ...l, wks: Object.entries(l.weeks).filter(([, pct]) => pct > 0) }))
+      .filter((l) => l.wks.length);
     const dates: string[] = [];
     for (const r of R) { dates.push(r.start_date, r.end_date); }
     for (const a of A) { dates.push(a.start_date!, a.end_date!); }
+    for (const l of L) for (const [wk] of l.wks) dates.push(wk, addDays(wk, 4));
     if (!dates.length) return null;
     dates.sort();
-    const span = { from: dates[0], to: dates[dates.length - 1] };
+    // Forward-looking, like the Resource Timeline: everything starts at the current week (or the 1st of this
+    // month, when the week began in the previous one). Earlier work is neither drawn nor counted.
+    const today = todayISO();
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const weekStart = startOfWeek(today);
+    const axisFrom = weekStart > monthStart ? weekStart : monthStart;
+    if (dates[dates.length - 1] < axisFrom) return null; // nothing current or upcoming
+    const span = { from: axisFrom, to: dates[dates.length - 1] };
 
     // per-project span (earliest→latest of its requirements + allocations) for the portfolio Gantt
     const projById = new Map(projects.map((p) => [p.id, p]));
@@ -202,18 +246,19 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     };
     for (const r of R) grow(r.project_id, r.start_date, r.end_date);
     for (const a of A) grow(a.project_id, a.start_date!, a.end_date!);
+    for (const l of L) for (const [wk] of l.wks) grow(l.project_id, wk, addDays(wk, 4));
     // future prospects count toward demand and committed FTE at their confidence
     const weightOf = projectWeights(projects);
     const projectRows = [...pspan.entries()]
-      .map(([id, s]) => { const p = projById.get(id)!; return { id, job_number: p.job_number, name: p.name, color: p.color || '#4e79a7', from: s.from, to: s.to, conf: isProspect(p.category) ? Math.round(projectWeight(p) * 100) : null }; })
-      .sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : (a.job_number || '~').localeCompare(b.job_number || '~')));
+      .filter(([, s]) => s.to >= axisFrom) // finished projects drop off
+      .map(([id, s]) => { const p = projById.get(id)!; return { id, job_number: p.job_number, name: p.name, color: p.color || '#4e79a7', from: s.from, to: s.to, conf: isProspect(p.category) ? Math.round(projectWeight(p) * 100) : null }; });
 
     // requirements grouped per project (its own demand), for the expandable Gantt rows
     const reqsByProject = new Map<number, Requirement[]>();
-    for (const r of R) { let arr = reqsByProject.get(r.project_id); if (!arr) { arr = []; reqsByProject.set(r.project_id, arr); } arr.push(r); }
+    for (const r of R) { if (r.end_date < axisFrom) continue; let arr = reqsByProject.get(r.project_id); if (!arr) { arr = []; reqsByProject.set(r.project_id, arr); } arr.push(r); }
     for (const arr of reqsByProject.values()) arr.sort((a, b) => (a.role || '').localeCompare(b.role || '') || (a.start_date < b.start_date ? -1 : 1));
 
-    const months = monthBuckets(dates[0], dates[dates.length - 1]);
+    const months = monthBuckets(axisFrom, dates[dates.length - 1]);
     const idx = new Map(months.map((m, i) => [m.key, i]));
     const n = months.length;
     const blank = () => new Array(n).fill(0);
@@ -224,7 +269,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     for (const r of R) {
       const role = r.role || UNSPEC;
       let row = demand.get(role); if (!row) { row = blank(); demand.set(role, row); }
-      for (const d of eachDay(r.start_date, r.end_date)) {
+      for (const d of eachDay(r.start_date < axisFrom ? axisFrom : r.start_date, r.end_date)) {
         if (isWeekend(d)) continue;
         const i = idx.get(d.slice(0, 7)); if (i === undefined) continue;
         row[i] += r.required_fte * weightOf(r.project_id);
@@ -234,16 +279,49 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const supply = new Map<number, number[]>();
     for (const a of A) {
       let row = supply.get(a.engineer_id); if (!row) { row = blank(); supply.set(a.engineer_id, row); }
-      for (const d of eachDay(a.start_date!, a.end_date!)) {
+      for (const d of eachDay(a.start_date! < axisFrom ? axisFrom : a.start_date!, a.end_date!)) {
         if (isWeekend(d)) continue;
         const i = idx.get(d.slice(0, 7)); if (i === undefined) continue;
         row[i] += (a.percent / 100) * weightOf(a.project_id);
       }
     }
+    // Per project, combine its requirements with what its allocation grid holds (see lib/plan):
+    //   unfilled — by role: open role lines, plus requirements that nobody on the grid covers yet (the grid's
+    //              "from demand" unassigned rows)
+    //   need     — the project's whole demand, used to rank projects by the resources they require
+    const workdays = eachDay(axisFrom, dates[dates.length - 1]).filter((d) => !isWeekend(d));
+    const dayMonth = workdays.map((d) => idx.get(d.slice(0, 7)));
+    const byProject = <T extends { project_id: number }>(items: T[]) => {
+      const m = new Map<number, T[]>();
+      for (const it of items) { let arr = m.get(it.project_id); if (!arr) { arr = []; m.set(it.project_id, arr); } arr.push(it); }
+      return m;
+    };
+    const Rby = byProject(R), Aby = byProject(A), Lby = byProject(L);
+    const unfilled = new Map<string, number[]>();
+    const projNeed = new Map<number, number[]>();
+    for (const pid of pspan.keys()) {
+      const plans = buildProjectPlan(workdays, Rby.get(pid) ?? [], Aby.get(pid) ?? [], Lby.get(pid) ?? []);
+      const w = weightOf(pid);
+      const need = blank();
+      for (const [role, plan] of plans) {
+        let row = unfilled.get(role);
+        for (let k = 0; k < workdays.length; k++) {
+          const i = dayMonth[k]; if (i === undefined) continue;
+          need[i] += plan.demand[k] * w;
+          if (plan.unfilled[k] > 0.0001) { if (!row) { row = blank(); unfilled.set(role, row); } row[i] += plan.unfilled[k] * w; }
+        }
+      }
+      projNeed.set(pid, need);
+    }
     // divide every cell by its month's working-day count → average FTE for the month
     const avg = (row: number[]) => row.map((v, i) => (months[i].workdays ? v / months[i].workdays : 0));
+    const ganttRows: GanttRow[] = projectRows.map((r) => {
+      const need = avg(projNeed.get(r.id) ?? blank());
+      return { ...r, peak: Math.max(0, ...need), total: need.reduce((sum, v) => sum + v, 0) };
+    });
     const demandRows = [...demand.entries()]
       .map(([role, row]) => ({ key: role, label: role === UNSPEC ? UNSPEC : role, cells: avg(row) }))
+      .filter((r) => r.cells.some((v) => v >= 0.05)) // roles only needed in the past (nothing left to show) drop off
       .sort((a, b) => {
         const ra = a.key === UNSPEC ? 1e6 : (roleOrder.get(a.key) ?? 1e5);
         const rb = b.key === UNSPEC ? 1e6 : (roleOrder.get(b.key) ?? 1e5);
@@ -254,17 +332,38 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       .filter((r) => r.cells.some((v) => v > 0.005))
       .sort((a, b) => a.label.localeCompare(b.label));
 
+    const unfilledRows = [...unfilled.entries()]
+      .map(([role, row]) => ({ key: role, label: role, cells: avg(row) }))
+      .filter((r) => r.cells.some((v) => v >= 0.05)) // too small to show in any month → no row
+      .sort((a, b) => ((roleOrder.get(a.key) ?? 1e5) - (roleOrder.get(b.key) ?? 1e5)) || a.label.localeCompare(b.label));
+
     const totalDemand = months.map((_, i) => demandRows.reduce((s, r) => s + r.cells[i], 0));
     const totalSupply = months.map((_, i) => supplyRows.reduce((s, r) => s + r.cells[i], 0));
+    const totalUnfilled = months.map((_, i) => unfilledRows.reduce((s, r) => s + r.cells[i], 0));
+    const totalNeeded = months.map((_, i) => totalSupply[i] + totalUnfilled[i]); // people assigned + roles still to fill
     const maxDemandCell = Math.max(1, ...demandRows.flatMap((r) => r.cells));
 
-    return { months, demandRows, supplyRows, totalDemand, totalSupply, maxDemandCell, span, projectRows, reqsByProject };
-  }, [reqs, allocs, activeProjIds, engById, roles, projects]);
+    return { months, demandRows, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, reqsByProject };
+  }, [reqs, allocs, roleLines, activeProjIds, engById, roles, projects]);
+
+  // the project rows in the chosen order (ties fall back to start date, then job number)
+  const sortedRows = useMemo(() => {
+    if (!model) return [];
+    const byStart = (a: GanttRow, b: GanttRow) => (a.from < b.from ? -1 : a.from > b.from ? 1 : (a.job_number || '~').localeCompare(b.job_number || '~'));
+    const cmp: Record<SortKey, (a: GanttRow, b: GanttRow) => number> = {
+      start: () => 0,
+      name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }),
+      end: (a, b) => (a.to < b.to ? -1 : a.to > b.to ? 1 : 0),
+      resources: (a, b) => (a.peak - b.peak) || (a.total - b.total),
+    };
+    const dir = sort.desc ? -1 : 1;
+    return [...model.projectRows].sort((a, b) => (dir * cmp[sort.key](a, b)) || (sort.key === 'start' ? dir : 1) * byStart(a, b));
+  }, [model, sort]);
 
   if (!loaded) return <div className="muted" style={{ padding: 24 }}>Loading pipeline overview…</div>;
-  if (!model) return <div className="muted" style={{ padding: 24 }}>No requirements or allocations on any active project yet.</div>;
+  if (!model) return <div className="muted" style={{ padding: 24 }}>No current or upcoming requirements, allocations or planned roles on any active project.</div>;
 
-  const { months, demandRows, supplyRows, totalDemand, totalSupply, maxDemandCell, span, projectRows, reqsByProject } = model;
+  const { months, demandRows, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, reqsByProject } = model;
   const rowTotal = (cells: number[]) => cells.reduce((s, v) => s + v, 0);
 
   const demandBg = (v: number) => (v < 0.05 ? undefined : `rgba(31,99,167,${Math.min(0.82, 0.12 + (v / maxDemandCell) * 0.7)})`);
@@ -275,6 +374,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     return `rgba(89,161,79,${Math.min(0.7, 0.12 + v * 0.55)})`;
   };
   const supplyFg = (v: number) => (v > 1.05 ? '#fff' : '#1f3d1a');
+  const unfilledBg = (v: number) => (v < 0.05 ? undefined : `rgba(232,152,23,${Math.min(0.8, 0.18 + v * 0.3)})`);
 
   const tableW = SIDE + months.length * monthW + SUM_W;
   const monthIndex = new Map(months.map((m, i) => [m.key, i]));
@@ -291,8 +391,17 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     <div className="po-page">
       <div className="po-head">
         <h2>Pipeline Overview</h2>
-        <span className="muted">All active projects · {fmtFull(span.from)} → {fmtFull(span.to)} · {projectRows.length} project{projectRows.length === 1 ? '' : 's'} · monthly FTE, weekends excluded</span>
+        <span className="muted">Current and upcoming work · {fmtFull(span.from)} → {fmtFull(span.to)} · {projectRows.length} project{projectRows.length === 1 ? '' : 's'} · monthly FTE, weekends excluded</span>
         <span className="po-ctrls">
+          <label className="po-sort" title="Order of the project rows">
+            <span>Sort by</span>
+            <select value={sort.key} onChange={(e) => { const o = SORTS.find((x) => x.key === e.target.value)!; changeSort({ key: o.key, desc: o.desc }); }}>
+              {SORTS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+            </select>
+            <button className="btn" onClick={() => changeSort({ key: sort.key, desc: !sort.desc })}
+              title={sort.desc ? 'Descending — click for ascending' : 'Ascending — click for descending'}
+              aria-label={sort.desc ? 'Sorted descending' : 'Sorted ascending'}>{sort.desc ? '↓' : '↑'}</button>
+          </label>
           <span className="btn-group" title="Timescale">
             <button onClick={zoomOut} title="Zoom out — compress the timescale" aria-label="Zoom out">－</button>
             <button onClick={zoomIn} title="Zoom in — expand the timescale" aria-label="Zoom in">＋</button>
@@ -302,7 +411,8 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       </div>
 
       <div className="po-sections">
-        <ProjectsGantt rows={projectRows} months={months} monthW={monthW} reqsByProject={reqsByProject}
+        <ProjectsGantt rows={sortedRows} months={months} monthW={monthW} reqsByProject={reqsByProject}
+          noteOf={(r) => confNote(r) + (sort.key === 'resources' ? ` · peak ${r.peak.toFixed(1)} FTE` : '')}
           expanded={expanded} onToggleProject={toggleProject}
           onEditProject={(id) => setEditProject(projects.find((p) => p.id === id) ?? null)}
           onOpenDemand={onOpenDemand}
@@ -350,7 +460,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
             </colgroup>
             <thead>
               <tr>
-                <th className="po-corner"><button className="po-collapse" onClick={() => setShowSupply((v) => !v)} title={showSupply ? 'Collapse section' : 'Expand section'}>{showSupply ? '▾' : '▸'} Resources (committed)</button></th>
+                <th className="po-corner"><button className="po-collapse" onClick={() => setShowSupply((v) => !v)} title={showSupply ? 'Collapse section' : 'Expand section'}>{showSupply ? '▾' : '▸'} {unfilledRows.length ? 'Resources + unfilled roles' : 'Resources (committed)'}</button></th>
                 {months.map((m) => <th key={m.key} className={`po-mcol ${m.firstOfYear ? 'yr' : ''}`}>{m.label}<span className="po-yr">{m.firstOfYear ? m.year : ''}</span></th>)}
                 <th className="po-total-col">Σ FTE-mo</th>
               </tr>
@@ -363,11 +473,32 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
                 <td className="po-total">{rowTotal(r.cells).toFixed(1)}</td>
               </tr>
             ))}
+            {showSupply && unfilledRows.map((r) => (
+              <tr key={'u' + r.key} className="po-unfilled">
+                <td className="po-rowlabel" title={`"${r.label}" work with nobody assigned yet: open role lines on the allocation grid, and requirements in Project demand that nobody covers`}>{r.label} <span className="po-untag">unfilled</span></td>
+                {r.cells.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`} style={{ background: unfilledBg(v), color: '#5a3a00' }} title={v >= 0.05 ? `${money0(v)} FTE of ${r.label} still to fill` : undefined}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                <td className="po-total">{rowTotal(r.cells).toFixed(1)}</td>
+              </tr>
+            ))}
             <tr className="po-totrow">
               <td className="po-rowlabel">Total committed</td>
               {totalSupply.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`}>{v >= 0.05 ? money0(v) : ''}</td>)}
               <td className="po-total">{totalSupply.reduce((s, v) => s + v, 0).toFixed(1)}</td>
             </tr>
+            {unfilledRows.length > 0 && (
+              <tr className="po-totrow po-totrow-unfilled">
+                <td className="po-rowlabel" title="Work with nobody assigned yet: open role lines on the allocation grid, and requirements in Project demand that nobody covers">Total unfilled roles</td>
+                {totalUnfilled.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                <td className="po-total">{totalUnfilled.reduce((s, v) => s + v, 0).toFixed(1)}</td>
+              </tr>
+            )}
+            {unfilledRows.length > 0 && (
+              <tr className="po-totrow po-totrow-needed">
+                <td className="po-rowlabel" title="People already assigned plus roles still to fill — how many engineers the pipeline needs in each month">Total engineers needed</td>
+                {totalNeeded.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                <td className="po-total">{totalNeeded.reduce((s, v) => s + v, 0).toFixed(1)}</td>
+              </tr>
+            )}
           </tbody>
         </table>
         </div>
@@ -378,7 +509,8 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(31,99,167,0.6)' }} /> required FTE (deeper = more)</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(89,161,79,0.5)' }} /> committed ≤ 1 FTE</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(200,50,50,0.7)' }} /> over-allocated (&gt; 1 FTE)</span>
-        <span className="muted">Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. Future prospects are counted at their confidence %.</span>
+        <span className="po-leg"><i className="sw" style={{ background: 'rgba(232,152,23,0.6)' }} /> unfilled role (open role or requirement with nobody assigned)</span>
+        <span className="muted">Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. The first month counts from the current week on; earlier work is left out. Future prospects are counted at their confidence %.</span>
       </div>
 
       {editProject && (

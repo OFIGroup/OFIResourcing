@@ -42,6 +42,7 @@ rolesRouter.patch('/:id', requireEditor, (req, res) => {
   const tx = db.transaction(() => {
     const allocations = db.prepare('UPDATE allocations SET role=? WHERE role=?').run(newName, role.name).changes;
     const requirements = db.prepare('UPDATE requirements SET role=? WHERE role=?').run(newName, role.name).changes;
+    db.prepare('UPDATE role_lines SET role=? WHERE role=?').run(newName, role.name);
     if (existing) db.prepare('DELETE FROM roles WHERE id=?').run(role.id);          // merged into existing
     else db.prepare('UPDATE roles SET name=? WHERE id=?').run(newName, role.id);
     return { allocations, requirements, merged: !!existing };
@@ -58,6 +59,7 @@ rolesRouter.post('/:id/merge', requireEditor, (req, res) => {
   const tx = db.transaction(() => {
     const allocations = db.prepare('UPDATE allocations SET role=? WHERE role=?').run(target.name, role.name).changes;
     const requirements = db.prepare('UPDATE requirements SET role=? WHERE role=?').run(target.name, role.name).changes;
+    db.prepare('UPDATE role_lines SET role=? WHERE role=?').run(target.name, role.name);
     db.prepare('DELETE FROM roles WHERE id=?').run(role.id);
     return { allocations, requirements };
   });

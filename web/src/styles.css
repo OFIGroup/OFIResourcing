@@ -43,6 +43,10 @@ button { font: inherit; cursor: pointer; }
 .topbar .sub { color: var(--muted); font-weight: 500; font-size: 12px; padding-left: 11px; border-left: 1px solid var(--line-strong); }
 .topbar .app-version { font-size: 10px; font-weight: 700; color: var(--ofi-blue); background: #e7eef6; border-radius: 999px; padding: 1px 7px; letter-spacing: .3px; }
 .spacer { flex: 1; }
+/* the top bar's buttons never wrap onto two lines; on a narrow window the signed-in name gives way instead */
+.topbar button, .topbar .sub { white-space: nowrap; }
+.topbar > .btn-group, .topbar > .btn { flex-shrink: 0; }
+.topbar > .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); flex: none; flex-wrap: wrap; }
 .btn { border: 1px solid var(--line-strong); background: #fff; color: var(--ink); border-radius: 7px; padding: 6px 11px; display: inline-flex; align-items: center; gap: 6px; }
@@ -228,6 +232,9 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .po-head h2 { margin: 0; }
 .po-sections { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; } /* visible sections share the height equally */
 .po-ctrls { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.po-sort { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin-right: 6px; }
+.po-sort select { padding: 5px 6px; }
+.po-sort .btn { padding: 5px 9px; }
 /* panels scroll vertically on their own but NOT horizontally — one shared .po-hbar drives them together */
 .po-scroll { overflow-x: hidden; overflow-y: auto; min-height: 0; border: 1px solid var(--line-strong); border-radius: 8px; }
 .po-hbar { flex: none; overflow-x: auto; overflow-y: hidden; height: 14px; }
@@ -342,7 +349,22 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .alloc-grid .ag-roletag { display: inline-block; font-weight: 600; color: #8a5a00; background: #fbe8c6; border-radius: 4px; padding: 1px 7px; font-size: 11px; }
 .alloc-grid .ag-role-x { border: 0; background: transparent; color: #b07; cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px; margin-left: 4px; color: #b5762a; }
 .alloc-grid .ag-role-x:hover { color: var(--over); }
-.alloc-grid .ag-cell.ag-roleblank { background: repeating-linear-gradient(135deg, #fff 0 5px, #fbf2e2 5px 10px); cursor: default; }
+/* open (unfilled) role rows take hours like any other row — tinted amber so they read as "not yet a person" */
+.alloc-grid .ag-rolerow .ag-cell { background: #fffcf5; }
+.alloc-grid .ag-rolerow .ag-cell.on { background: #fdebc8; color: #6b4500; font-weight: 600; }
+.alloc-grid .ag-rolerow .ag-cell.over { background: #f9d9a0; color: #6b4500; font-weight: 600; }
+.alloc-grid .ag-rolerow .ag-cell.sel { background: rgba(30,99,216,.16); }
+.alloc-grid th.ag-wk.now { background: var(--ofi-blue); }
+/* unassigned roles worked out from Project demand: read-only, hatched so they read as "not entered here" */
+.alloc-grid .ag-needrow .ag-name, .alloc-grid .ag-needrow .ag-role { background: #eef4fb; }
+.alloc-grid .ag-needrow .ag-assign { border-color: #8fb0d6; }
+.alloc-grid .ag-needrow .ag-roletag { color: #1c4f86; background: #d6e6f7; }
+.alloc-grid .ag-needtag { margin-left: 5px; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ofi-blue); white-space: nowrap; }
+.alloc-grid .ag-needrow .ag-cell { background: repeating-linear-gradient(135deg, #fff 0 5px, #f1f6fc 5px 10px); cursor: default; }
+.alloc-grid .ag-needrow .ag-cell.on, .alloc-grid .ag-needrow .ag-cell.over { background: #d6e6f7; color: #1c4f86; font-weight: 600; }
+.alloc-grid .ag-needrow .ag-cell.sel { background: rgba(30,99,216,.16); }
+/* week columns keep their width however many there are (the grid scrolls sideways instead of squeezing them) */
+.alloc-grid th.ag-wk, .alloc-grid .ag-cell { min-width: 46px; box-sizing: border-box; }
 .grid-scroll:focus { outline: none; }
 .hist-controls select { min-width: 260px; }
 .hist-summary { color: var(--muted); font-size: 12px; }
@@ -626,3 +648,17 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .msg-time { color: #a06a6a; font-variant-numeric: tabular-nums; font-size: 11px; margin-right: 2px; }
 .msg-x { flex: none; border: 0; background: transparent; color: #a33; font-size: 17px; line-height: 1; cursor: pointer; padding: 0 2px; border-radius: 4px; }
 .msg-x:hover { background: rgba(170,50,50,.15); color: #7a1f1f; }
+
+/* Pipeline Overview: unfilled role rows (open role lines from the allocation grid) and the overall head-count */
+.po-table tr.po-unfilled .po-rowlabel { color: #7a4f00; background: #fff8ea; }
+.po-untag { font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #8a5a00; background: #fbe8c6; border-radius: 3px; padding: 1px 4px; margin-left: 4px; }
+.po-table tr.po-totrow-unfilled td { color: #7a4f00; }
+.po-table tr.po-totrow-needed td { background: #1f3a5f; color: #fff; font-weight: 700; }
+.po-table tr.po-totrow-needed .po-rowlabel { background: #1f3a5f; color: #fff; }
+
+/* Project demand: rows for what the allocation grid holds beyond the requirements (read-only) */
+.rqb-planned .rqb-side { background: #fafbfc; }
+.rqb-planrole { font-size: 12px; padding: 3px 2px; }
+.rqb-gridtag { margin-left: auto; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ofi-blue); background: #e7eef6; border-radius: 3px; padding: 1px 5px; white-space: nowrap; }
+.rqb-planbar { cursor: default; opacity: .92; }
+.rqb-planbar.open { background: #fdebc8; color: #6b4500; border: 1px dashed #d8a657; box-shadow: none; }

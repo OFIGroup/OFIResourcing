@@ -3,6 +3,7 @@ import { db } from '../lib/db.js';
 import { requireAuth, requireEditor } from '../lib/auth.js';
 import { visibleProjectIds } from '../lib/visibility.js';
 import { applyRoster, populateMembers } from '../lib/roster.js';
+import { shiftRoleLineWeeks } from './roleLines.js';
 
 export const projectsRouter = Router();
 
@@ -60,6 +61,7 @@ projectsRouter.post('/:id/shift', requireEditor, (req, res) => {
        WHERE project_id=? AND start_date IS NOT NULL AND end_date IS NOT NULL`).run(mod, mod, id).changes;
     const requirements = db.prepare(
       `UPDATE requirements SET start_date=date(start_date,?), end_date=date(end_date,?) WHERE project_id=?`).run(mod, mod, id).changes;
+    shiftRoleLineWeeks(id, days); // open (unfilled) role hours move with the project
     return { allocations, requirements };
   });
   res.json(tx());
@@ -71,6 +73,7 @@ function applyDelay(id, from, days, mode) {
   const mod = `${days >= 0 ? '+' : ''}${days} days`;
   const aShift = db.prepare(`UPDATE allocations SET start_date=date(start_date,?), end_date=date(end_date,?) WHERE project_id=? AND start_date>=?`).run(mod, mod, id, from).changes;
   const rShift = db.prepare(`UPDATE requirements SET start_date=date(start_date,?), end_date=date(end_date,?) WHERE project_id=? AND start_date>=?`).run(mod, mod, id, from).changes;
+  shiftRoleLineWeeks(id, days, from); // open (unfilled) role hours from that week onward move too
   let extended = 0, split = 0;
   if (mode === 'split' && days > 0) {
     const spanA = db.prepare(`SELECT * FROM allocations WHERE project_id=? AND start_date<? AND end_date>=?`).all(id, from, from);
@@ -251,6 +254,7 @@ projectsRouter.post('/:id/merge', requireEditor, (req, res) => {
   const tx = db.transaction(() => {
     const allocations = db.prepare('UPDATE allocations SET project_id = ? WHERE project_id = ?').run(target, source).changes;
     const requirements = db.prepare('UPDATE requirements SET project_id = ? WHERE project_id = ?').run(target, source).changes;
+    db.prepare('UPDATE role_lines SET project_id = ? WHERE project_id = ?').run(target, source);
     db.prepare('DELETE FROM projects WHERE id = ?').run(source);
     return { allocations, requirements };
   });

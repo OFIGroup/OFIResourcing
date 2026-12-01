@@ -168,6 +168,25 @@ export function initSchema() {
       UNIQUE (roster_id, engineer_id)
     );
 
+    -- A planned role on a project's allocation grid. engineer_id NULL = still OPEN (unfilled): its hours live in
+    -- role_line_weeks and count as "unfilled" resource need. Once a resource is assigned the hours move to that
+    -- person's allocations and the line stays as a marker of which role they are filling.
+    CREATE TABLE IF NOT EXISTS role_lines (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      role        TEXT NOT NULL,
+      engineer_id INTEGER REFERENCES engineers(id) ON DELETE CASCADE,
+      created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    -- % of one person needed on an open role line, per week (week_start is the Monday)
+    CREATE TABLE IF NOT EXISTS role_line_weeks (
+      line_id    INTEGER NOT NULL REFERENCES role_lines(id) ON DELETE CASCADE,
+      week_start TEXT NOT NULL,
+      percent    INTEGER NOT NULL,
+      PRIMARY KEY (line_id, week_start)
+    );
+    CREATE INDEX IF NOT EXISTS idx_role_lines_proj ON role_lines(project_id);
+
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
   `);
 

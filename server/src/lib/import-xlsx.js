@@ -149,6 +149,14 @@ function rowGet(row, names) {
   }
   return null;
 }
+// the Monday of the week an ISO date falls in
+function mondayOfISO(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay();
+  dt.setUTCDate(dt.getUTCDate() - (dow === 0 ? 6 : dow - 1));
+  return dt.toISOString().slice(0, 10);
+}
 function pctVal(v) {
   if (v === null || v === undefined || v === '') return 100;
   const n = Number(v);
@@ -164,6 +172,7 @@ export function parseExtras(filePath) {
     leave: read('Leave'), unavailability: read('Unavailability'), requirements: read('Requirements'),
     resources: read('Resources'), projects: read('Projects'), roles: read('Roles'), delays: read('Delays'),
     projectRates: read('Project Rates'), rosters: read('Rosters'), rosterMembers: read('Roster Members'),
+    roleLines: read('Role Lines'),
   };
 }
 
@@ -429,6 +438,32 @@ export function importResourcing(filePath, opts = {}) {
           counts.rosterMembers = (counts.rosterMembers || 0) + 1;
         }
       }
+    }
+    // Planned role lines of the allocation grid (the old ones went with their projects above). Rows sharing a
+    // project + Line number are one line; open lines carry a row per week, filled ones just name the person.
+    if (extras.roleLines) {
+      const insLine = db.prepare('INSERT INTO role_lines(project_id, role, engineer_id) VALUES(?,?,?)');
+      const putWeek = db.prepare(`INSERT INTO role_line_weeks(line_id, week_start, percent) VALUES(?,?,?)
+                                  ON CONFLICT(line_id, week_start) DO UPDATE SET percent = excluded.percent`);
+      const lineIds = new Map(); // "project|line number" → new role_lines id
+      counts.roleLines = 0;
+      extras.roleLines.forEach((r, i) => {
+        const pid = resolveProject(rowGet(r, ['job number', 'job']), rowGet(r, ['project', 'project name']));
+        const role = (rowGet(r, ['role']) || '').toString().trim();
+        if (!pid || !role) return;
+        const lineNo = rowGet(r, ['line', 'line id', 'line number']);
+        const key = `${pid}|${lineNo != null && lineNo !== '' ? lineNo : 'row' + i}`;
+        let lid = lineIds.get(key);
+        if (!lid) {
+          const who = (rowGet(r, ['filled by', 'resource', 'assigned to']) || '').toString().trim();
+          lid = insLine.run(pid, role, who ? ensureEng(resolveName(who)) : null).lastInsertRowid;
+          lineIds.set(key, lid);
+          counts.roleLines++;
+        }
+        const wk = toISO(rowGet(r, ['week start', 'week', 'start date', 'start']));
+        const pct = Math.round(Number(rowGet(r, ['percent (whole number)', 'percent', '%']))); // whole percent, e.g. 50
+        if (wk && Number.isFinite(pct) && pct > 0) putWeek.run(lid, mondayOfISO(wk), Math.min(500, pct));
+      });
     }
     if (details && extras.projects) {
       const upd = db.prepare(`UPDATE projects SET pm=?, site=?, category=?, status=?, hard_deadline=?, color=?, sort_order=?, brief=?, confidence=? WHERE id=?`);
