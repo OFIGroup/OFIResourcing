@@ -39,7 +39,7 @@ roleLinesRouter.post('/', requireEditor, (req, res) => {
   const role = (req.body?.role || '').toString().trim();
   if (!pid || !role) return res.status(400).json({ error: 'project_id and role required' });
   if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(pid)) return res.status(404).json({ error: 'project not found' });
-  const info = db.prepare('INSERT INTO role_lines(project_id, role) VALUES(?,?)').run(pid, role);
+  const info = db.prepare('INSERT INTO role_lines(project_id, role, task) VALUES(?,?,?)').run(pid, role, (req.body?.task || '').toString().trim() || null);
   res.json(oneLine(info.lastInsertRowid));
 });
 
@@ -73,7 +73,7 @@ roleLinesRouter.post('/:id/assign', requireEditor, (req, res) => {
   }
   db.transaction(() => {
     const weeks = db.prepare('SELECT * FROM role_line_weeks WHERE line_id = ? AND percent > 0 ORDER BY week_start').all(line.id);
-    for (const w of weeks) setWeekOnce(eng, line.project_id, w.week_start, w.percent, line.role, req.user.email);
+    for (const w of weeks) setWeekOnce(eng, line.project_id, w.week_start, w.percent, line.role, req.user.email, line.task);
     if (weeks.length) coalesce(line.project_id, eng);
     db.prepare('DELETE FROM role_line_weeks WHERE line_id = ?').run(line.id);
     db.prepare('UPDATE role_lines SET engineer_id = ? WHERE id = ?').run(eng, line.id);
@@ -83,20 +83,26 @@ roleLinesRouter.post('/:id/assign', requireEditor, (req, res) => {
 
 // Take a resource off a project but keep the role: their scheduled hours on the project move onto an open
 // role line (the one they were filling, or a new one for `role`), week by week. Body: { project_id, engineer_id, role? }
+// With `only_role` (a role name, '' = time with no role) just their time in that role is released; anything they
+// do on the project in another role stays theirs.
 roleLinesRouter.post('/release', requireEditor, (req, res) => {
   const pid = Number(req.body?.project_id), eng = Number(req.body?.engineer_id);
   if (!pid || !eng) return res.status(400).json({ error: 'project_id and engineer_id required' });
-  const existing = db.prepare('SELECT * FROM role_lines WHERE project_id = ? AND engineer_id = ?').get(pid, eng);
+  const only = req.body?.only_role == null ? null : String(req.body.only_role).trim();
+  const filling = db.prepare('SELECT * FROM role_lines WHERE project_id = ? AND engineer_id = ?').get(pid, eng);
+  const existing = filling && (only == null || filling.role === only) ? filling : null;
   const allocs = db.prepare(
     `SELECT * FROM allocations WHERE project_id = ? AND engineer_id = ? AND start_date IS NOT NULL AND end_date IS NOT NULL`
-  ).all(pid, eng);
+  ).all(pid, eng).filter((a) => only == null || (a.role || '') === only);
   const role = existing?.role || (req.body?.role || '').toString().trim() || allocs.find((a) => a.role)?.role || null;
   if (!role) return res.status(400).json({ error: 'No role to leave open for this resource' });
 
   const id = db.transaction(() => {
+    const task = allocs.slice().sort((a, b) => (a.end_date < b.end_date ? 1 : -1)).find((a) => a.task_name && a.task_name !== a.role)?.task_name || null;
     const lineId = existing
       ? existing.id
-      : db.prepare('INSERT INTO role_lines(project_id, role) VALUES(?,?)').run(pid, role).lastInsertRowid;
+      : db.prepare('INSERT INTO role_lines(project_id, role, task) VALUES(?,?,?)').run(pid, role, task).lastInsertRowid;
+    if (existing && task && !existing.task) db.prepare('UPDATE role_lines SET task = ? WHERE id = ?').run(task, existing.id);
     // each week keeps the highest % any of the person's allocations had in it (what the grid cell showed)
     const pctByWeek = new Map();
     for (const a of allocs) {
@@ -119,22 +125,80 @@ roleLinesRouter.post('/release', requireEditor, (req, res) => {
 // Change the role a resource is planned as on a project (the grid's Role / discipline column): re-tags their
 // allocations on the project and the role line they fill. With no hours yet, the choice is kept as a filled
 // role line so the row (and its role) is still there next time. Body: { project_id, engineer_id, role }
+// With `from` (a role name, '' = time with no role) only their time currently tagged that way changes.
 roleLinesRouter.post('/set-role', requireEditor, (req, res) => {
   const pid = Number(req.body?.project_id), eng = Number(req.body?.engineer_id);
   const role = (req.body?.role || '').toString().trim() || null;
+  const from = req.body?.from == null ? null : String(req.body.from).trim();
   if (!pid || !eng) return res.status(400).json({ error: 'project_id and engineer_id required' });
   if (!db.prepare('SELECT id FROM projects WHERE id = ?').get(pid) || !db.prepare('SELECT id FROM engineers WHERE id = ?').get(eng)) {
     return res.status(404).json({ error: 'project or resource not found' });
   }
   const result = db.transaction(() => {
-    const allocations = db.prepare(
-      `UPDATE allocations SET role = ?, updated_at = datetime('now'), updated_by = ? WHERE project_id = ? AND engineer_id = ?`
-    ).run(role, req.user.email, pid, eng).changes;
-    const line = db.prepare('SELECT id FROM role_lines WHERE project_id = ? AND engineer_id = ?').get(pid, eng);
+    const allocations = (from == null
+      ? db.prepare(`UPDATE allocations SET role = ?, updated_at = datetime('now'), updated_by = ? WHERE project_id = ? AND engineer_id = ?`)
+        .run(role, req.user.email, pid, eng)
+      : db.prepare(`UPDATE allocations SET role = ?, updated_at = datetime('now'), updated_by = ? WHERE project_id = ? AND engineer_id = ? AND COALESCE(role, '') = ?`)
+        .run(role, req.user.email, pid, eng, from)
+    ).changes;
+    const filling = db.prepare('SELECT id, role FROM role_lines WHERE project_id = ? AND engineer_id = ?').get(pid, eng);
+    const line = filling && (from == null || filling.role === from) ? filling : null;
     if (line && role) db.prepare('UPDATE role_lines SET role = ? WHERE id = ?').run(role, line.id);
     else if (line) db.prepare('DELETE FROM role_lines WHERE id = ?').run(line.id);
-    else if (role && !allocations) db.prepare('INSERT INTO role_lines(project_id, role, engineer_id) VALUES(?,?,?)').run(pid, role, eng);
+    else if (role && !allocations && from == null) db.prepare('INSERT INTO role_lines(project_id, role, engineer_id) VALUES(?,?,?)').run(pid, role, eng);
     if (allocations) coalesce(pid, eng); // runs that now share a role merge back into single bars
+    return { allocations };
+  })();
+  res.json(result);
+});
+
+// Change an OPEN role line: its role (a filled one follows its resource — see /set-role) and / or the task
+// that role will be doing. Body: { role?, task? }
+roleLinesRouter.patch('/:id', requireEditor, (req, res) => {
+  const line = db.prepare('SELECT * FROM role_lines WHERE id = ?').get(Number(req.params.id));
+  if (!line) return res.status(404).json({ error: 'role line not found' });
+  const hasRole = req.body?.role != null, hasTask = req.body?.task !== undefined;
+  const role = (req.body?.role || '').toString().trim();
+  if (!hasRole && !hasTask) return res.status(400).json({ error: 'role or task required' });
+  if (hasRole && !role) return res.status(400).json({ error: 'role required' });
+  if (hasRole && line.engineer_id) return res.status(400).json({ error: 'That role is filled — change the role on its resource instead' });
+  if (hasRole) db.prepare('UPDATE role_lines SET role = ? WHERE id = ?').run(role, line.id);
+  if (hasTask) db.prepare('UPDATE role_lines SET task = ? WHERE id = ?').run((req.body.task || '').toString().trim() || null, line.id);
+  res.json(oneLine(line.id));
+});
+
+// Set the task a resource is doing on a project (the grid's Task column): written onto their current and
+// upcoming time there — finished work keeps the task names it had. Body: { project_id, engineer_id, task }
+// Optional filters (used when a whole line is renamed from Project demand): `role` — only their time in that role;
+// `from_task` — only their time on that task ('' = none); with either, past time is included as well.
+roleLinesRouter.post('/set-task', requireEditor, (req, res) => {
+  const pid = Number(req.body?.project_id), eng = Number(req.body?.engineer_id);
+  const task = (req.body?.task || '').toString().trim() || null;
+  if (!pid || !eng) return res.status(400).json({ error: 'project_id and engineer_id required' });
+  const role = req.body?.role == null ? null : String(req.body.role).trim();
+  const fromTask = req.body?.from_task == null ? null : String(req.body.from_task).trim();
+  const today = new Date().toISOString().slice(0, 10);
+  const from = mondayOf(today);
+  const result = db.transaction(() => {
+    let allocations = 0;
+    if (role != null || fromTask != null) {
+      const rows = db.prepare('SELECT id, role, task_name FROM allocations WHERE project_id = ? AND engineer_id = ?').all(pid, eng)
+        .filter((a) => role == null || (a.role || '') === role)
+        // an allocation whose task just repeats its role has no task of its own
+        .filter((a) => fromTask == null || ((a.task_name && a.task_name !== a.role ? a.task_name.trim() : '').toLowerCase() === fromTask.toLowerCase()));
+      const upd = db.prepare(`UPDATE allocations SET task_name = ?, updated_at = datetime('now'), updated_by = ? WHERE id = ?`);
+      for (const a of rows) allocations += upd.run(task, req.user.email, a.id).changes;
+    } else {
+      allocations = db.prepare(
+        `UPDATE allocations SET task_name = ?, updated_at = datetime('now'), updated_by = ? WHERE project_id = ? AND engineer_id = ? AND end_date >= ?`
+      ).run(task, req.user.email, pid, eng, from).changes;
+      if (!allocations) { // nothing current or upcoming: the most recent piece of work, then
+        const last = db.prepare('SELECT id FROM allocations WHERE project_id = ? AND engineer_id = ? AND end_date IS NOT NULL ORDER BY end_date DESC LIMIT 1').get(pid, eng);
+        if (last) allocations = db.prepare(`UPDATE allocations SET task_name = ?, updated_at = datetime('now'), updated_by = ? WHERE id = ?`).run(task, req.user.email, last.id).changes;
+      }
+    }
+    db.prepare('UPDATE role_lines SET task = ? WHERE project_id = ? AND engineer_id = ?').run(task, pid, eng); // the role they fill
+    if (allocations) coalesce(pid, eng);
     return { allocations };
   })();
   res.json(result);

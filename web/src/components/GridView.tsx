@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Allocation, api, compareProjects, Engineer, Project, Requirement, Role, RoleLine } from '../lib/api';
-import { NO_ROLE } from '../lib/resource';
+import { lineKeyOf, normTask, NO_ROLE } from '../lib/resource';
 import { addDays, parseISO, startOfWeek, todayISO } from '../lib/dates';
 import { GridPasteCell, GridPasteModal } from './GridPasteModal';
+import { HistoryButton, useDataChanged } from './History';
+import { useColWidth } from '../lib/colwidth';
+import { loadOrder, saveOrder, saveSort, storedSort, textCompare, useRowDrag } from '../lib/roworder';
+import { confirmDialog } from './Dialogs';
 
 const WIDE_FROM = '2025-01-01';
 const WIDE_TO = '2040-12-31';
@@ -26,8 +30,12 @@ interface Props {
 // nobody fills yet, whose hours are saved on the line itself and count as unfilled resource need.
 // A third kind, 'need', is not saved anywhere: it is worked out from Project demand — a requirement that
 // neither a person nor an open role line on the grid accounts for yet — and shown as an unassigned role.
-type NeedRow = { kind: 'need'; id: string; role: string; vals: Record<string, number> };
+type NeedRow = { kind: 'need'; id: string; role: string; vals: Record<string, number>; task: string };
 type Row = { kind: 'eng'; id: string; e: Engineer } | { kind: 'line'; id: string; line: RoleLine } | NeedRow;
+// how the grid's rows can be ordered ('manual' = as dragged, saved with the project)
+const GRID_SORTS = ['role', 'name', 'task', 'start', 'manual'] as const;
+type GridSort = typeof GRID_SORTS[number];
+const GRID_SORT_LABEL: Record<GridSort, string> = { role: 'Role', name: 'Resource name', task: 'Task', start: 'Start date', manual: 'Manual (as dragged)' };
 const NEED_HINT = 'Rows marked "from demand" come from Project demand. Assign a resource to the row, or change the requirement in Project demand.';
 
 // Spreadsheet-style allocation grid with range selection, fill, copy/paste and delete.
@@ -71,9 +79,14 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
       .catch((err) => flash((err as Error).message, true));
   };
   useEffect(load, [projectId]);
+  useDataChanged(load); // something was restored from the recycle bin
   useEffect(() => { setExtraRows([]); setAddPick(''); setRoleLines([]); setRequirements([]); setRolePick(''); setWeeksBefore(0); setWeeksAfter(0); setEdits({}); }, [projectId]);
 
   const thisWeek = startOfWeek(todayISO());
+  // the frozen columns on the left can each be dragged wider / narrower (remembered in this browser)
+  const [nameW, dragName, resetName] = useColWidth('ofi_grid_name_w', 170, 110, 420);
+  const [roleW, dragRole, resetRole] = useColWidth('ofi_grid_role_w', 150, 100, 360);
+  const [taskW, dragTask, resetTask] = useColWidth('ofi_grid_task_w', 150, 80, 640);
   // Week columns: from the first entry on the project (or this week) to PAD_AFTER weeks past the later of the
   // last entry and today, plus whatever the user has extended by on either side.
   const weeks = useMemo(() => {
@@ -95,20 +108,62 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
 
   // engineer → the role line they're filling (so the row shows the planned role and can be re-opened)
   const filledRole = useMemo(() => {
-    const m = new Map<number, { lineId: number; role: string }>();
-    for (const l of roleLines) if (l.engineer_id != null) m.set(l.engineer_id, { lineId: l.id, role: l.role });
+    const m = new Map<number, { lineId: number; role: string; task: string }>();
+    for (const l of roleLines) if (l.engineer_id != null) m.set(l.engineer_id, { lineId: l.id, role: l.role, task: l.task || '' });
     return m;
   }, [roleLines]);
   const openLines = useMemo(() => {
     const order = new Map(roles.map((r, i) => [r.name, i]));
     return roleLines.filter((l) => l.engineer_id == null).sort((a, b) => ((order.get(a.role) ?? 999) - (order.get(b.role) ?? 999)) || a.id - b.id);
   }, [roleLines, roles]);
-  // engineer → the role saved on their allocations for THIS project (survives leaving and returning to the grid)
+  // engineer → the role saved on their allocations for THIS project: the role on their time this week, else on
+  // what they do next, else on the last thing they did. (So a role set in Project demand for upcoming work is
+  // the one shown, not a task name left on work that finished long ago.)
   const allocRole = useMemo(() => {
-    const m = new Map<number, string>();
-    for (const a of allocs) if (a.role && !m.has(a.engineer_id)) m.set(a.engineer_id, a.role);
+    const wkEnd = addDays(thisWeek, 6);
+    const rank = (a: Allocation) => (a.start_date! <= wkEnd && a.end_date! >= thisWeek ? 0 : a.start_date! > wkEnd ? 1 : 2);
+    const better = (a: Allocation, b: Allocation) => {
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra < rb;
+      return ra === 0 ? a.percent > b.percent : ra === 1 ? a.start_date! < b.start_date! : a.end_date! > b.end_date!;
+    };
+    const pick = new Map<number, Allocation>();
+    for (const a of allocs) if (a.role) { const cur = pick.get(a.engineer_id); if (!cur || better(a, cur)) pick.set(a.engineer_id, a); }
+    return new Map([...pick].map(([id, a]) => [id, a.role!]));
+  }, [allocs, thisWeek]);
+  // engineer → the task on their time here: this week's, else what comes next, else the last thing they did.
+  // (A task that only repeats the role name — older assignments were saved that way — counts as none.)
+  const allocTask = useMemo(() => {
+    const wkEnd = addDays(thisWeek, 6);
+    const rank = (a: Allocation) => (a.start_date! <= wkEnd && a.end_date! >= thisWeek ? 0 : a.start_date! > wkEnd ? 1 : 2);
+    const better = (a: Allocation, b: Allocation) => {
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra < rb;
+      return ra === 0 ? a.percent > b.percent : ra === 1 ? a.start_date! < b.start_date! : a.end_date! > b.end_date!;
+    };
+    const pick = new Map<number, Allocation>();
+    for (const a of allocs) { const cur = pick.get(a.engineer_id); if (!cur || better(a, cur)) pick.set(a.engineer_id, a); }
+    return new Map([...pick].map(([id, a]) => [id, a.task_name && a.task_name !== a.role ? a.task_name : '']));
+  }, [allocs, thisWeek]);
+  const taskOf = (e: Engineer): string => allocTask.get(e.id) || filledRole.get(e.id)?.task || '';
+  // the role on a person's time here in one week (null when they have none that week)
+  const roleAt = (engId: number, wk: string): string | null => {
+    const wkEnd = addDays(wk, 6);
+    let best: Allocation | null = null;
+    for (const a of allocs) if (a.engineer_id === engId && a.start_date! <= wkEnd && a.end_date! >= wk && (!best || a.percent > best.percent)) best = a;
+    return best?.role || null;
+  };
+  // engineer → other roles their current / upcoming time on this project carries (one row per person, so the
+  // Role column can only show one of them)
+  const alsoRoles = useMemo(() => {
+    const m = new Map<number, Map<string, string>>(); // engineer → role → first date
+    for (const a of allocs) {
+      if (!a.role || a.end_date! < thisWeek) continue;
+      let r = m.get(a.engineer_id); if (!r) { r = new Map(); m.set(a.engineer_id, r); }
+      const cur = r.get(a.role); if (!cur || a.start_date! < cur) r.set(a.role, a.start_date!);
+    }
     return m;
-  }, [allocs]);
+  }, [allocs, thisWeek]);
   // the role a row carries on this project: planned line → saved on allocations → the person's own discipline
   const roleOf = (e: Engineer): string | null => filledRole.get(e.id)?.role ?? allocRole.get(e.id) ?? e.role_title ?? null;
 
@@ -145,55 +200,91 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
   // holds beyond the role-specific requirements.
   const needRows = useMemo<NeedRow[]>(() => {
     if (!requirements.length) return [];
-    // the role a person's hours count toward in a week: the role on their allocation, or the row's role for a fresh edit
-    const weekRole = (e: Engineer, wk: string): string => {
+    // The line (role + task) a person's hours count toward in a week: that of their allocation, or the row's own
+    // role and task for a fresh edit. A requirement is met by people / open roles on the SAME line.
+    const weekLine = (e: Engineer, wk: string): { role: string; task: string } => {
       if (!(`E${e.id}:${wk}` in edits)) {
         const wkEnd = addDays(wk, 6);
         let best: Allocation | null = null;
         for (const a of allocs) if (a.engineer_id === e.id && a.start_date! <= wkEnd && a.end_date! >= wk && (!best || a.percent > best.percent)) best = a;
-        if (best) return best.role || NO_ROLE;
+        if (best) return { role: best.role || NO_ROLE, task: normTask(best.task_name, best.role) };
       }
-      return roleOf(e) || NO_ROLE;
+      return { role: roleOf(e) || NO_ROLE, task: taskOf(e) };
     };
-    const short = new Map<string, Record<string, number>>(); // role → week → % of a person still needed
+    const lines = new Map<string, { role: string; task: string }>();
+    const keyOf = (role: string, task: string) => { const k = lineKeyOf(role, task); if (!lines.has(k)) lines.set(k, { role, task: normTask(task, role) }); return k; };
+    const short = new Map<string, Record<string, number>>(); // line → week → % of a person still needed
     for (const wk of weeks) {
-      if (wk < thisWeek) continue; // a shortfall in the past can't be filled any more — only look ahead
       const ask = new Map<string, number>();
       for (let k = 0; k < 5; k++) {
         const d = addDays(wk, k);
         const day = new Map<string, number>();
-        for (const r of requirements) if (r.start_date <= d && r.end_date >= d) { const role = r.role || NO_ROLE; day.set(role, (day.get(role) || 0) + r.required_fte * 100); }
-        for (const [role, v] of day) if (v > (ask.get(role) || 0)) ask.set(role, v);
+        for (const r of requirements) if (r.start_date <= d && r.end_date >= d) { const key = keyOf(r.role || NO_ROLE, r.task || ''); day.set(key, (day.get(key) || 0) + r.required_fte * 100); }
+        for (const [key, v] of day) if (v > (ask.get(key) || 0)) ask.set(key, v);
       }
       if (!ask.size) continue;
       const have = new Map<string, number>();
       for (const row of baseRows) {
         const v = rowValue(row, wk);
         if (!(v > 0)) continue;
-        const role = row.kind === 'line' ? row.line.role : row.kind === 'eng' ? weekRole(row.e, wk) : NO_ROLE;
-        have.set(role, (have.get(role) || 0) + v);
+        const l = row.kind === 'line' ? { role: row.line.role, task: row.line.task || '' } : row.kind === 'eng' ? weekLine(row.e, wk) : { role: NO_ROLE, task: '' };
+        const key = keyOf(l.role, l.task);
+        have.set(key, (have.get(key) || 0) + v);
       }
+      // an "any role" requirement is met by whatever the grid holds beyond the role lines' own requirements
       let extra = 0;
-      for (const [role, v] of have) if (role !== NO_ROLE) extra += Math.max(0, v - (ask.get(role) || 0));
-      for (const [role, a] of ask) {
-        const pct = Math.round(role === NO_ROLE ? a - extra - (have.get(NO_ROLE) || 0) : a - (have.get(role) || 0));
-        if (pct >= 1) { let m = short.get(role); if (!m) { m = {}; short.set(role, m); } m[wk] = pct; }
+      for (const [key, v] of have) if (lines.get(key)!.role !== NO_ROLE) extra += Math.max(0, v - (ask.get(key) || 0));
+      for (const [key, a] of ask) {
+        const any = lines.get(key)!.role === NO_ROLE;
+        const pct = Math.round(any ? a - extra - (have.get(key) || 0) : a - (have.get(key) || 0));
+        if (any) extra = Math.max(0, extra - a);
+        if (pct >= 1) { let m = short.get(key); if (!m) { m = {}; short.set(key, m); } m[wk] = pct; }
       }
     }
     const order = new Map(roles.map((r, i) => [r.name, i]));
     const out: NeedRow[] = [];
-    for (const [role, byWeek] of [...short.entries()].sort((a, b) => ((order.get(a[0]) ?? 999) - (order.get(b[0]) ?? 999)) || a[0].localeCompare(b[0]))) {
+    const sorted = [...short.entries()].sort((a, b) => {
+      const x = lines.get(a[0])!, y = lines.get(b[0])!;
+      return ((order.get(x.role) ?? 999) - (order.get(y.role) ?? 999)) || x.role.localeCompare(y.role) || x.task.localeCompare(y.task);
+    });
+    for (const [key, byWeek] of sorted) {
+      const { role, task } = lines.get(key)!;
       const slots = Math.ceil(Math.max(...Object.values(byWeek)) / 100);
       for (let k = 0; k < slots; k++) {
         const vals: Record<string, number> = {};
         for (const [wk, pct] of Object.entries(byWeek)) { const v = Math.min(100, pct - 100 * k); if (v > 0) vals[wk] = v; }
-        out.push({ kind: 'need', id: `N${role}#${k}`, role, vals });
+        out.push({ kind: 'need', id: `N${key}#${k}`, role, vals, task });
       }
     }
     return out;
-  }, [requirements, weeks, thisWeek, baseRows, allocs, edits, filledRole, allocRole, roles]);
+  }, [requirements, weeks, baseRows, allocs, edits, filledRole, allocRole, roles]);
 
-  const gridRows = useMemo<Row[]>(() => [...baseRows, ...needRows], [baseRows, needRows]);
+  // ---- row order: "Sort by", or the manual order the rows were dragged into (kept with the project) ----
+  const [sort, setSortState] = useState(() => storedSort<GridSort>('ofi_grid_sort', GRID_SORTS, 'role'));
+  const setSort = (s: { mode: GridSort; desc: boolean }) => { setSortState(s); saveSort('ofi_grid_sort', s); };
+  const [manualOrder, setManualOrder] = useState<string[]>([]);
+  useEffect(() => { setManualOrder(loadOrder('grid', projects.find((p) => p.id === projectId))); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const defaultRows: Row[] = [...baseRows, ...needRows]; // by role: people, then open roles, then unfilled demand
+  const gridRows: Row[] = (() => {
+    if (sort.mode === 'role') return sort.desc ? defaultRows.slice().reverse() : defaultRows;
+    const at = new Map(defaultRows.map((r, i) => [r.id, i]));
+    const base = (a: Row, b: Row) => at.get(a.id)! - at.get(b.id)!;
+    if (sort.mode === 'manual') { // rows that weren't there when the order was set follow, in the default order
+      const pos = new Map(manualOrder.map((k, i) => [k, i]));
+      return defaultRows.slice().sort((a, b) => ((pos.get(a.id) ?? 1e9) - (pos.get(b.id) ?? 1e9)) || base(a, b));
+    }
+    const dir = sort.desc ? -1 : 1;
+    const key = (r: Row) => (sort.mode === 'name' ? (r.kind === 'eng' ? r.e.name : '')
+      : sort.mode === 'task' ? (r.kind === 'eng' ? taskOf(r.e) : r.kind === 'line' ? (r.line.task || '') : r.task)
+        : weeks.find((w) => rowValue(r, w) > 0) ?? ''); // start = first week with hours
+    return defaultRows.slice().sort((a, b) => textCompare(key(a), key(b), dir) || base(a, b));
+  })();
+  // dragging a row switches to the manual order and saves it
+  const dnd = useRowDrag(gridRows.map((r) => r.id), (keys) => {
+    setManualOrder(keys); setSort({ mode: 'manual', desc: false });
+    if (projectId) saveOrder('grid', projectId, keys).catch((err) => flash((err as Error).message, true));
+  });
+  const grip = (id: string) => (canEdit ? <span className="row-grip" {...dnd.grip(id)}>⋮⋮</span> : null);
   const rows = gridRows.length, cols = weeks.length;
   const cellValue = (engId: number, wk: string) => { const row = gridRows.find((x) => x.kind === 'eng' && x.e.id === engId); return row ? rowValue(row, wk) : 0; };
   const val = (r: number, c: number) => rowValue(gridRows[r], weeks[c]);
@@ -212,6 +303,14 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
   // ---- extending the date range ----
   const canLater = weeksAfter < MAX_AFTER, canEarlier = weeksBefore < MAX_BEFORE;
   const extendLater = (jump: boolean) => { if (!canLater) return; if (jump) scrollTo.current = 'end'; setWeeksAfter((w) => Math.min(MAX_AFTER, w + STEP_AFTER)); };
+  // bring this week's column to the left of the grid, just clear of the frozen Resource / Role columns
+  const goToday = () => {
+    const el = gridRef.current, th = el?.querySelector<HTMLElement>('th.ag-wk.now');
+    if (!el || !th) return;
+    const frozen = [...el.querySelectorAll<HTMLElement>('thead .ag-name, thead .ag-role, thead .ag-task')].reduce((w, x) => w + x.offsetWidth, 0);
+    const x = th.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft; // column's place in the scrolled content
+    el.scrollLeft = Math.max(0, x - frozen - th.offsetWidth); // leave last week visible beside it
+  };
   const extendEarlier = () => {
     if (!canEarlier) return;
     const n = Math.min(STEP_BEFORE, MAX_BEFORE - weeksBefore);
@@ -233,7 +332,7 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
   };
 
   function setCells(list: { r: number; c: number; val: number }[]) {
-    const cells: { engineer_id: number; project_id: number; week_start: string; percent: number; role: string | null }[] = [];
+    const cells: { engineer_id: number; project_id: number; week_start: string; percent: number; role: string | null; task_name?: string | null }[] = [];
     const lineCells: { line_id: number; week_start: string; percent: number }[] = [];
     const ne: Record<string, number> = {};
     let derived = 0;
@@ -242,7 +341,9 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
       const row = gridRows[r], wk = weeks[c];
       if (row.kind === 'need') { derived++; continue; } // worked out from Project demand — not editable here
       ne[`${row.id}:${wk}`] = val;
-      if (row.kind === 'eng') cells.push({ engineer_id: row.e.id, project_id: projectId!, week_start: wk, percent: val, role: roleOf(row.e) });
+      // hours typed into a week that already has time keep that week's role; a new week takes the row's role
+      // (a week that already has time keeps its own task on the server; a new week takes the row's task)
+      if (row.kind === 'eng') cells.push({ engineer_id: row.e.id, project_id: projectId!, week_start: wk, percent: val, role: roleAt(row.e.id, wk) ?? roleOf(row.e), task_name: taskOf(row.e) || null });
       else lineCells.push({ line_id: row.line.id, week_start: wk, percent: val });
     }
     if (!cells.length && !lineCells.length) { if (derived) flash(NEED_HINT); return; }
@@ -336,13 +437,51 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
   function assignNeed(row: NeedRow, engineerId: number) {
     const role = row.role === NO_ROLE ? (engineers.find((e) => e.id === engineerId)?.role_title ?? null) : row.role;
     const cells = Object.entries(row.vals).filter(([, v]) => v > 0)
-      .map(([wk, v]) => ({ engineer_id: engineerId, project_id: projectId!, week_start: wk, percent: v, role }));
+      .map(([wk, v]) => ({ engineer_id: engineerId, project_id: projectId!, week_start: wk, percent: v, role, task_name: row.task || null }));
     if (!cells.length) return;
     enqueue(() => api.setAllocationWeeks(cells)).then(() => { load(); onChanged?.(); }).catch(fail);
   }
-  function deleteLine(row: Row & { kind: 'line' }) {
+  // the Role / discipline dropdown on an open role line
+  function setLineRole(line: RoleLine, role: string) {
+    if (!role || role === line.role) return;
+    enqueue(() => api.setRoleLineRole(line.id, role)).then((nl) => { setRoleLines((p) => p.map((l) => (l.id === nl.id ? nl : l))); onChanged?.(); }).catch(fail);
+  }
+  // the Task column: what this resource / open role is doing on the project
+  function setRowTask(e: Engineer, task: string) {
+    if (task === taskOf(e)) return;
+    enqueue(() => api.setGridTask(projectId!, e.id, task || null)).then(() => { load(); onChanged?.(); }).catch(fail);
+  }
+  function setLineTask(line: RoleLine, task: string) {
+    if (task === (line.task || '')) return;
+    enqueue(() => api.setRoleLineTask(line.id, task || null)).then((nl) => { setRoleLines((p) => p.map((l) => (l.id === nl.id ? nl : l))); onChanged?.(); }).catch(fail);
+  }
+  const taskInput = (value: string, onSet: (v: string) => void, hint: string) => (
+    <input className="ag-taskin" type="text" defaultValue={value} key={value} placeholder="task…" title={value || hint}
+      onKeyDown={(ev) => { ev.stopPropagation(); if (ev.key === 'Enter') ev.currentTarget.blur(); if (ev.key === 'Escape') { ev.currentTarget.value = value; ev.currentTarget.blur(); } }}
+      onMouseDown={(ev) => ev.stopPropagation()} onPaste={(ev) => ev.stopPropagation()} onCopy={(ev) => ev.stopPropagation()}
+      onBlur={(ev) => onSet(ev.target.value.trim())} />
+  );
+  // the requirements (in Project demand) behind a "from demand" row: that role's, wherever they overlap the row's weeks
+  const needReqs = (row: NeedRow) => {
+    const wks = Object.keys(row.vals);
+    return requirements.filter((r) => lineKeyOf(r.role, r.task) === lineKeyOf(row.role, row.task) && wks.some((wk) => r.start_date <= addDays(wk, 6) && r.end_date >= wk));
+  };
+  // delete a "from demand" row = delete those requirements (they go to the recycle bin; anyone assigned stays on the grid)
+  async function deleteNeed(row: NeedRow) {
+    const reqs = needReqs(row);
+    if (!reqs.length) return;
+    const label = row.role === NO_ROLE ? 'any-role' : row.role;
+    const list = reqs.map((r) => `  • ${r.required_fte} FTE${r.task ? ` · ${r.task}` : ''} · ${r.start_date} → ${r.end_date}`).join('\n');
+    const others = gridRows.filter((x) => x.kind === 'need' && x.role === row.role && x.task === row.task).length - 1;
+    if (!await confirmDialog(`Delete ${reqs.length === 1 ? `this ${label} requirement` : `these ${reqs.length} ${label} requirements`} from Project demand?\n\n${list}\n\n`
+      + `${others > 0 ? `The other ${label} "from demand" row${others === 1 ? '' : 's'} here come${others === 1 ? 's' : ''} from the same requirement${reqs.length === 1 ? '' : 's'} and will go too. ` : ''}`
+      + 'Anyone already assigned stays on the grid. It can be restored from Manage → History for 30 days.')) return;
+    enqueue(async () => { for (const r of reqs) await api.deleteRequirement(r.id); })
+      .then(() => { load(); onChanged?.(); flash(`Deleted ${reqs.length} requirement${reqs.length === 1 ? '' : 's'} — restorable from Manage → History`); }).catch(fail);
+  }
+  async function deleteLine(row: Row & { kind: 'line' }) {
     if (weeks.some((w) => rowValue(row, w) > 0) || Object.keys(row.line.weeks).length) {
-      if (!confirm(`Delete the open "${row.line.role}" role on ${project?.name ?? 'this project'}?\n\nThe hours entered against it are deleted too.`)) return;
+      if (!await confirmDialog(`Delete the open "${row.line.role}" role on ${project?.name ?? 'this project'}?\n\nThe hours entered against it are deleted too.`)) return;
     }
     enqueue(() => api.deleteRoleLine(row.line.id)).then(() => { setRoleLines((p) => p.filter((l) => l.id !== row.line.id)); onChanged?.(); }).catch(fail);
   }
@@ -365,18 +504,18 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
   // × on a resource row: take the person off this project. If the row carries a role, the role stays as an open
   // line with their hours left on it (a second × deletes it). With no role, their hours are simply deleted.
   const hasHours = (id: number) => allocs.some((a) => a.engineer_id === id) || weeks.some((w) => cellValue(id, w) > 0);
-  function removeRow(e: Engineer) {
+  async function removeRow(e: Engineer) {
     const fr = filledRole.get(e.id);
     const roleName = fr?.role ?? allocRole.get(e.id) ?? null;
     const hours = hasHours(e.id);
     const drop = () => setExtraRows((p) => p.filter((id) => id !== e.id));
     if (roleName) {
-      if (hours && !confirm(`Take ${e.name} off ${project?.name ?? 'this project'}?\n\nTheir hours stay on the row as an open "${roleName}" role, ready for someone else. Task names and notes on their bars are not kept.`)) return;
+      if (hours && !await confirmDialog(`Take ${e.name} off ${project?.name ?? 'this project'}?\n\nTheir hours stay on the row as an open "${roleName}" role, ready for someone else. Task names and notes on their bars are not kept.`)) return;
       enqueue(() => api.releaseToRoleLine(projectId!, e.id, roleName)).then(() => { drop(); load(); onChanged?.(); }).catch(fail);
       return;
     }
     if (!hours) { drop(); return; }
-    if (!confirm(`Remove ${e.name} from ${project?.name ?? 'this project'}?\n\nThis deletes their allocations on this project. It can't be undone from here.`)) return;
+    if (!await confirmDialog(`Remove ${e.name} from ${project?.name ?? 'this project'}?\n\nThis deletes their allocations on this project. It can't be undone from here.`)) return;
     const cells = weeks.map((wk) => ({ engineer_id: e.id, project_id: projectId!, week_start: wk, percent: 0, role: null }));
     enqueue(() => api.setAllocationWeeks(cells)).then(() => { drop(); load(); onChanged?.(); }).catch(fail);
   }
@@ -403,20 +542,33 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
         {project && (
           <span className="btn-group" title="Show more weeks">
             <button onClick={extendEarlier} disabled={!canEarlier} title={`Add ${STEP_BEFORE} earlier weeks to the left`}>◂ Earlier</button>
+            <button onClick={goToday} title="Scroll to this week">Today</button>
             <button onClick={() => extendLater(true)} disabled={!canLater} title={`Add ${STEP_AFTER} more weeks to the right (scrolling to the right-hand edge does the same)`}>Later ▸</button>
           </span>
         )}
         <button className="btn" onClick={load} title="Reload from the database">↻ Refresh</button>
+        <label className="po-sort" title="Order of the rows — or drag a row by its ⋮⋮ handle to arrange them by hand">
+          <span>Sort by</span>
+          <select value={sort.mode} onChange={(e) => setSort({ mode: e.target.value as GridSort, desc: false })}>
+            {GRID_SORTS.map((m) => <option key={m} value={m}>{GRID_SORT_LABEL[m]}</option>)}
+          </select>
+          {sort.mode !== 'manual' && (
+            <button className="btn" onClick={() => setSort({ mode: sort.mode, desc: !sort.desc })}
+              title={sort.desc ? 'Descending — click for ascending' : 'Ascending — click for descending'}>{sort.desc ? '↓' : '↑'}</button>
+          )}
+        </label>
+        {project && <HistoryButton show={canEdit} scope={{ scope: 'project', id: project.id, deep: true }} title={`${project.job_number ? project.job_number + ' · ' : ''}${project.name}`} />}
         <span className="hint">Drag to select · type / double-click to edit · <b>Ctrl+C/V</b> copy-paste · <b>Ctrl+D</b> fill down · <b>Ctrl+R</b> fill right · <b>Del</b> clear · paste from Excel · scroll right for more weeks.</span>
       </div>
 
       <div className="grid-scroll" tabIndex={0} ref={gridRef} onScroll={onGridScroll} onKeyDown={onGridKey} onCopy={copyToClipboard} onPaste={(e) => { if (editing === null) { e.preventDefault(); pasteFrom(e.clipboardData.getData('text')); } }}>
         {!project ? <div className="muted" style={{ padding: 20 }}>Pick a project.</div> : (
-          <table className="alloc-grid">
+          <table className="alloc-grid" style={{ ['--ag-name-w' as string]: `${nameW}px`, ['--ag-role-w' as string]: `${roleW}px`, ['--ag-task-w' as string]: `${taskW}px` } as React.CSSProperties}>
             <thead>
               <tr>
-                <th className="ag-name">Resource</th>
-                <th className="ag-role">Role / discipline</th>
+                <th className="ag-name">Resource<span className="col-resize" onPointerDown={dragName} onDoubleClick={resetName} title="Drag to resize this column · double-click to reset" /></th>
+                <th className="ag-role">Role / discipline<span className="col-resize" onPointerDown={dragRole} onDoubleClick={resetRole} title="Drag to resize this column · double-click to reset" /></th>
+                <th className="ag-task" title="What that role is doing on this project — e.g. Drawing reviews">Task<span className="col-resize" onPointerDown={dragTask} onDoubleClick={resetTask} title="Drag to resize this column · double-click to reset" /></th>
                 {weeks.map((w) => <th key={w} className={`ag-wk${w === thisWeek ? ' now' : ''}`} title={w === thisWeek ? 'This week' : undefined}>{fmtWk(w)}</th>)}
               </tr>
             </thead>
@@ -445,9 +597,11 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                   // flag a person planned in a role that isn't their own discipline
                   const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
                   const mismatch = !!planned && !!e.role_title && !same(planned, e.role_title);
+                  const also = [...(alsoRoles.get(e.id) ?? [])].filter(([role]) => role !== planned).sort((a, b) => (a[1] < b[1] ? -1 : 1));
                   return (
-                    <tr key={row.id} className={`${filledRole.has(e.id) ? 'ag-filledrole' : ''}${mismatch ? ' ag-mismatch' : ''}`}>
+                    <tr key={row.id} className={`${filledRole.has(e.id) ? 'ag-filledrole' : ''}${mismatch ? ' ag-mismatch' : ''}${dnd.cls(row.id)}`} {...dnd.row(row.id)}>
                       <td className="ag-name" title={mismatch ? `${e.name} is a ${e.role_title}, planned here as ${planned}` : undefined}>
+                        {grip(row.id)}
                         <span className="ag-nametxt">{e.name}{e.is_external ? <span className="ext">EXT</span> : null}</span>
                         {canEdit && (
                           <button className="ag-remove" title={(filledRole.has(e.id) || allocRole.has(e.id)) ? 'Take this resource off the project — the role stays open with its hours' : 'Remove resource from this project'} onClick={() => removeRow(e)}>×</button>
@@ -463,7 +617,11 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                             {roles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
                           </select>
                         ) : planned}
+                        {also.length > 0 && (
+                          <span className="ag-alsorole" title={`Also on this project as ${also.map(([role, from]) => `${role} (from ${fmtWk(startOfWeek(from))})`).join(', ')}. The Role column shows their role now. Choosing a role here re-tags all of their time on this project.`}>+{also.length}</span>
+                        )}
                       </td>
+                      <td className="ag-task">{canEdit ? taskInput(taskOf(e), (v) => setRowTask(e, v), `What ${e.name} is doing on this project — applies to their current and upcoming time`) : taskOf(e)}</td>
                       {cells}
                     </tr>
                   );
@@ -475,8 +633,9 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                 });
                 if (row.kind === 'need') {
                   return (
-                    <tr key={row.id} className="ag-rolerow ag-needrow">
+                    <tr key={row.id} className={`ag-rolerow ag-needrow${dnd.cls(row.id)}`} {...dnd.row(row.id)}>
                       <td className="ag-name">
+                        {grip(row.id)}
                         <select className="ag-assign" value="" disabled={!canEdit}
                           onChange={(e) => { const id = Number(e.target.value); if (id) assignNeed(row, id); }}
                           title="Required in Project demand with nobody assigned — pick a resource to give them these hours">
@@ -487,15 +646,18 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                       <td className="ag-role">
                         <span className="ag-roletag">{row.role === NO_ROLE ? 'Any role' : row.role}</span>
                         <span className="ag-needtag" title="This row is worked out from Project demand: a requirement that nobody on the grid covers yet. It goes when the hours are assigned, or when the requirement is changed in Project demand.">from demand</span>
+                        {canEdit && <button className="ag-role-x" title="Delete this demand — removes the requirement behind it from Project demand" onClick={() => deleteNeed(row)}>×</button>}
                       </td>
+                      <td className="ag-task" title={row.task ? `${row.task} — set on the requirement in Project demand` : undefined}><span className="ag-tasktxt">{row.task}</span></td>
                       {cells}
                     </tr>
                   );
                 }
                 const rr = row.line;
                 return (
-                  <tr key={row.id} className="ag-rolerow">
+                  <tr key={row.id} className={`ag-rolerow${dnd.cls(row.id)}`} {...dnd.row(row.id)}>
                     <td className="ag-name">
+                      {grip(row.id)}
                       <select className="ag-assign" value="" disabled={!canEdit}
                         onChange={(e) => { const id = Number(e.target.value); if (id) assignRole(rr.id, id); }}
                         title="Unfilled role — enter the hours it needs now; assign a resource here when one is known">
@@ -504,9 +666,16 @@ export function GridView({ projects, engineers, roles, canEdit, initialProjectId
                       </select>
                     </td>
                     <td className="ag-role">
-                      <span className="ag-roletag">{rr.role}</span>
+                      {canEdit ? (
+                        <select className="ag-rolesel" value={rr.role} onKeyDown={(ev) => ev.stopPropagation()}
+                          onChange={(ev) => setLineRole(rr, ev.target.value)} title="The role this open line needs — change it here">
+                          {!roles.some((r) => r.name === rr.role) && <option value={rr.role}>{rr.role} (unlisted)</option>}
+                          {roles.map((r) => <option key={r.id} value={r.name}>{r.name}</option>)}
+                        </select>
+                      ) : <span className="ag-roletag">{rr.role}</span>}
                       {canEdit && <button className="ag-role-x" title="Delete this role line (and its hours)" onClick={() => deleteLine(row)}>×</button>}
                     </td>
+                    <td className="ag-task">{canEdit ? taskInput(rr.task || '', (v) => setLineTask(rr, v), 'What this open role will be doing') : rr.task}</td>
                     {cells}
                   </tr>
                 );

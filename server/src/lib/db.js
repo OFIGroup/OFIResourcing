@@ -14,6 +14,109 @@ export const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
 
+// ---- change history (audit) ----------------------------------------------------------------------------
+// Every insert / update / delete on the tables below is recorded in audit_log by database triggers, so no
+// write path can be missed. The triggers ask these functions who is making the change: the request
+// middleware (lib/audit.js) sets the context just before each handler runs (handlers are synchronous).
+export const auditCtx = { on: 1, user: 'system', name: 'System', label: 'System', kind: '', batch: `sys-${Date.now().toString(36)}` };
+let auditSeq = 0;
+/** start a new change set: everything written until the next call shares one batch id */
+export function setAuditContext({ user, name, label, kind } = {}) {
+  auditCtx.user = user || 'system'; auditCtx.name = name || ''; auditCtx.label = label || ''; auditCtx.kind = kind || '';
+  auditCtx.batch = `${Date.now().toString(36)}-${(auditSeq++).toString(36)}`;
+}
+/** run fn with row-level logging switched off (bulk rebuilds such as the Excel import) */
+export function withoutAudit(fn) { const prev = auditCtx.on; auditCtx.on = 0; try { return fn(); } finally { auditCtx.on = prev; } }
+db.function('audit_on', () => auditCtx.on);
+db.function('audit_user', () => auditCtx.user);
+db.function('audit_name', () => auditCtx.name);
+db.function('audit_label', () => auditCtx.label);
+db.function('audit_kind', () => auditCtx.kind);
+db.function('audit_batch', () => auditCtx.batch);
+
+// table → its key column(s), and SQL for the project / resource / role line a row belongs to (@ = OLD or NEW)
+export const AUDITED = {
+  engineers:       { key: ['id'], eng: '@.id' },
+  projects:        { key: ['id'], proj: '@.id' },
+  roles:           { key: ['id'] },
+  allocations:     { key: ['id'], proj: '@.project_id', eng: '@.engineer_id' },
+  requirements:    { key: ['id'], proj: '@.project_id' },
+  role_lines:      { key: ['id'], proj: '@.project_id', eng: '@.engineer_id', line: '@.id' },
+  role_line_weeks: { key: ['line_id', 'week_start'], proj: '(SELECT project_id FROM role_lines WHERE id = @.line_id)', line: '@.line_id' },
+  leave:           { key: ['id'], eng: '@.engineer_id' },
+  unavailability:  { key: ['id'], eng: '@.engineer_id' },
+  delays:          { key: ['id'], proj: '@.project_id' },
+  rosters:         { key: ['id'], proj: '@.project_id' },
+  roster_members:  { key: ['id'], proj: '(SELECT project_id FROM rosters WHERE id = @.roster_id)', eng: '@.engineer_id' },
+  project_rates:   { key: ['project_id', 'role'], proj: '@.project_id' },
+};
+// columns that change on every save and say nothing about what was changed
+export const AUDIT_NOISE = new Set(['updated_at', 'updated_by', 'created_at', 'created_by', 'grid_order', 'demand_order']); // (row order is a view setting, not a change to the project)
+
+function installAudit() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      at          TEXT NOT NULL,     -- UTC, ISO 8601
+      batch       TEXT NOT NULL,     -- one user action (request) = one batch
+      user        TEXT, user_name TEXT,
+      label       TEXT,              -- what the user did, e.g. "Edited requirement"
+      kind        TEXT,              -- 'delete' / 'grid': its deletions can be restored from the recycle bin
+      tbl         TEXT NOT NULL, row_key TEXT NOT NULL,
+      action      TEXT NOT NULL,     -- insert | update | delete | note
+      project_id  INTEGER, engineer_id INTEGER, line_id INTEGER,
+      old         TEXT, new TEXT,    -- the whole row as JSON, before and after
+      restored_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_row   ON audit_log(tbl, row_key);
+    CREATE INDEX IF NOT EXISTS idx_audit_proj  ON audit_log(project_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_eng   ON audit_log(engineer_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_line  ON audit_log(line_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_batch ON audit_log(batch);
+  `);
+  const head = `INSERT INTO audit_log(at, batch, user, user_name, label, kind, tbl, row_key, action, project_id, engineer_id, line_id, old, new)
+                VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'), audit_batch(), audit_user(), audit_name(), audit_label(), audit_kind()`;
+  for (const [tbl, cfg] of Object.entries(AUDITED)) {
+    const cols = db.prepare(`PRAGMA table_info(${tbl})`).all().map((c) => c.name);
+    if (!cols.length) continue;
+    const row = (p) => `json_object(${cols.map((c) => `'${c}', ${p}.${c}`).join(', ')})`;
+    const key = (p) => cfg.key.map((c) => `${p}.${c}`).join(` || '|' || `);
+    const ref = (expr, p) => (expr ? expr.replace(/@/g, p) : 'NULL');
+    const refs = (p) => `${ref(cfg.proj, p)}, ${ref(cfg.eng, p)}, ${ref(cfg.line, p)}`;
+    const changed = cols.filter((c) => !AUDIT_NOISE.has(c)).map((c) => `OLD.${c} IS NOT NEW.${c}`).join(' OR ');
+    // (re)created on every start so new columns are picked up
+    db.exec(`
+      DROP TRIGGER IF EXISTS audit_${tbl}_ins;
+      DROP TRIGGER IF EXISTS audit_${tbl}_upd;
+      DROP TRIGGER IF EXISTS audit_${tbl}_del;
+      CREATE TRIGGER audit_${tbl}_ins AFTER INSERT ON ${tbl} WHEN audit_on() = 1 BEGIN
+        ${head}, '${tbl}', ${key('NEW')}, 'insert', ${refs('NEW')}, NULL, ${row('NEW')});
+      END;
+      CREATE TRIGGER audit_${tbl}_upd AFTER UPDATE ON ${tbl} WHEN audit_on() = 1 AND (${changed}) BEGIN
+        ${head}, '${tbl}', ${key('NEW')}, 'update', ${refs('NEW')}, ${row('OLD')}, ${row('NEW')});
+      END;
+      CREATE TRIGGER audit_${tbl}_del BEFORE DELETE ON ${tbl} WHEN audit_on() = 1 BEGIN
+        ${head}, '${tbl}', ${key('OLD')}, 'delete', ${refs('OLD')}, ${row('OLD')}, NULL);
+      END;
+    `);
+  }
+  purgeAudit();
+}
+
+// History is kept for 30 days (the same window a deleted item can be restored in), so the log stays small.
+// Run at start-up and then periodically (index.js), since the server can stay up for weeks.
+export const AUDIT_KEEP_DAYS = 30;
+export function purgeAudit() {
+  return db.prepare(`DELETE FROM audit_log WHERE at < strftime('%Y-%m-%dT%H:%M:%fZ','now', ?)`).run(`-${AUDIT_KEEP_DAYS} days`).changes;
+}
+
+/** a one-line entry for something that isn't a row change (e.g. an Excel import replaced the data) */
+export function auditNote(tbl, data) {
+  db.prepare(`INSERT INTO audit_log(at, batch, user, user_name, label, kind, tbl, row_key, action, new)
+              VALUES(strftime('%Y-%m-%dT%H:%M:%fZ','now'), ?, ?, ?, ?, ?, ?, '', 'note', ?)`)
+    .run(auditCtx.batch, auditCtx.user, auditCtx.name, auditCtx.label, auditCtx.kind, tbl, JSON.stringify(data ?? {}));
+}
+
 export function initSchema() {
   db.exec(`
     CREATE TABLE IF NOT EXISTS users (
@@ -195,6 +298,17 @@ export function initSchema() {
   ensureColumn('engineers', 'department', "department TEXT NOT NULL DEFAULT 'Engineering'");
   ensureColumn('allocations', 'role', 'role TEXT');
   ensureColumn('projects', 'archived', 'archived INTEGER NOT NULL DEFAULT 0');
+  // Which kind of resource a role is — 'Engineering' or 'Project' (more later, e.g. 'Administration'). The
+  // Pipeline Overview totals demand by it. First time round, roles with "Project" in the name start in Project.
+  const hadRoleGroup = db.prepare('PRAGMA table_info(roles)').all().some((c) => c.name === 'role_group');
+  ensureColumn('roles', 'role_group', "role_group TEXT NOT NULL DEFAULT 'Engineering'");
+  if (!hadRoleGroup) db.exec("UPDATE roles SET role_group = 'Project' WHERE name LIKE '%Project%'");
+  // what a required / planned role will be doing ("Drawing reviews") — on an allocation it is task_name
+  ensureColumn('requirements', 'task', 'task TEXT');
+  ensureColumn('role_lines', 'task', 'task TEXT');
+  // rows dragged into a manual order on the Allocation grid / Project demand (JSON arrays of row keys)
+  ensureColumn('projects', 'grid_order', 'grid_order TEXT');
+  ensureColumn('projects', 'demand_order', 'demand_order TEXT');
   ensureColumn('projects', 'brief', 'brief TEXT');  // short description of the project, shown on the pipeline PDF
   // how likely a FUTURE PROSPECTS project is to go ahead (0–100); its allocations count toward load at this weight
   ensureColumn('projects', 'confidence', 'confidence INTEGER NOT NULL DEFAULT 100');
@@ -213,6 +327,8 @@ export function initSchema() {
     UPDATE users SET role='manager'    WHERE role='pm';
     UPDATE users SET role='employee'   WHERE role='viewer';
   `);
+
+  installAudit(); // last: the triggers are built from each table's final column list
 }
 
 function ensureColumn(table, col, ddl) {

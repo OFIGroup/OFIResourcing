@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Engineer, Unavailability } from '../lib/api';
 import { AmountField } from './AmountField';
+import { HistoryButton } from './History';
 
 const TYPES = ['Sick', 'Personal', 'Appointment', 'Other'];
 
@@ -54,6 +55,7 @@ export function UnavailabilityModal({ value, engineers, canEdit, onClose, onSave
           </div>
         </div>
         <div className="foot">
+          {value.id && <HistoryButton show={canEdit} scope={{ scope: 'unavailability', id: value.id }} title="this time off" />}
           {u.id && canEdit && <button className="btn left" style={{ color: 'var(--over)' }} onClick={() => onDelete(u.id!)}>Delete</button>}
           <button className="btn" onClick={onClose}>{canEdit ? 'Cancel' : 'Close'}</button>
           {canEdit && (

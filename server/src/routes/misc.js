@@ -9,7 +9,7 @@ import { importResourcing } from '../lib/import-xlsx.js';
 import { buildWorkbook } from '../lib/export-xlsx.js';
 import { requireAdmin, requireAuth, requireEditor } from '../lib/auth.js';
 import { visibleEngineerIds } from '../lib/visibility.js';
-import { db } from '../lib/db.js';
+import { db, setAuditContext } from '../lib/db.js';
 
 export const miscRouter = Router();
 const upload = multer({ dest: os.tmpdir() });
@@ -40,6 +40,8 @@ miscRouter.post('/import', requireAdmin, upload.single('file'), (req, res) => {
     const file = req.file ? req.file.path : path.resolve(__dirname, '../../seed-data/resourcing.xlsx');
     // include Resources/Projects/Roles detail sheets unless explicitly disabled (?details=0)
     const details = !(req.query.details === '0' || req.body?.details === '0' || req.body?.details === 'false');
+    // (the upload is read asynchronously, so the change-history context is set again here)
+    setAuditContext({ user: req.user?.email, name: req.user?.name, label: 'Imported from Excel (replaced resources, projects and allocations)', kind: 'import' });
     const result = importResourcing(file, { details });
     res.json(result);
   } catch (e) {

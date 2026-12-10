@@ -2,6 +2,16 @@ import { Allocation, Engineer, Leave, Requirement, RoleLine, Unavailability } fr
 import { isWorkingDay, parseWorkDays, startOfWeek } from './dates';
 
 export const NO_ROLE = '(unspecified)';
+
+// A project is resourced line by line: a LINE is one role doing one task ("Senior Engineer · Drawing reviews").
+// Requirements, people's allocations and open roles that share a role and a task are the same line; a different
+// task is a different line. (An allocation whose task just repeats its role — older data — has no task.)
+export const normTask = (task: string | null | undefined, role?: string | null) => {
+  const t = (task || '').trim();
+  return t && t !== (role || '') ? t : '';
+};
+export const lineKeyOf = (role: string | null | undefined, task: string | null | undefined) =>
+  `${role || NO_ROLE}\u0001${normTask(task, role).toLowerCase()}`;
 const EPS = 0.01;
 
 /** Returns a function giving an engineer's availability factor (0..1) on a date,
@@ -71,6 +81,11 @@ export function computeProjectDemand(opts: {
   const out: DemandDay[] = days.map((date) => {
     const alloc: Record<string, number> = {};
     let allocTotal = 0;
+    // per line (role + task): what is asked for, and what the grid holds
+    const askedL: Record<string, number> = {}, gridL: Record<string, number> = {}, roleOfLine: Record<string, string> = {};
+    const add = (m: Record<string, number>, role: string, task: string | null | undefined, v: number) => {
+      const k = lineKeyOf(role, task); roleOfLine[k] = role; m[k] = (m[k] || 0) + v;
+    };
     for (const a of allocations) {
       if (!a.start_date || !a.end_date || a.start_date > date || a.end_date < date) continue;
       const fte = (a.percent / 100) * avail(a.engineer_id, date);
@@ -78,29 +93,32 @@ export function computeProjectDemand(opts: {
       const role = a.role || NO_ROLE;
       alloc[role] = (alloc[role] || 0) + fte;
       allocTotal += fte;
+      add(gridL, role, a.task_name, fte);
     }
     const asked: Record<string, number> = {}; // the requirements as entered
     for (const r of requirements) {
       if (r.start_date > date || r.end_date < date) continue;
       const role = r.role || NO_ROLE;
       asked[role] = (asked[role] || 0) + r.required_fte;
+      add(askedL, role, r.task, r.required_fte);
     }
     const open: Record<string, number> = {};
     if (openLines.length) {
       const wk = startOfWeek(date);
-      for (const l of openLines) { const v = (l.weeks[wk] || 0) / 100; if (v > 0) open[l.role] = (open[l.role] || 0) + v; }
+      for (const l of openLines) { const v = (l.weeks[wk] || 0) / 100; if (v > 0) { open[l.role] = (open[l.role] || 0) + v; add(gridL, l.role, l.task, v); } }
     }
     // Whatever is on the allocation grid is needed, so a role's demand is the larger of its requirement and
     // the people + open role hours the grid holds for it. An "any role" requirement is met by whatever the
     // grid holds beyond the role-specific requirements.
     const reqByRole: Record<string, number> = {};
     let reqTotal = 0, extra = 0;
-    for (const role of new Set([...Object.keys(asked), ...Object.keys(alloc), ...Object.keys(open)])) {
+    for (const k of new Set([...Object.keys(askedL), ...Object.keys(gridL)])) { // line by line; a role's need is the sum of its lines
+      const role = roleOfLine[k];
       if (role === NO_ROLE) continue;
-      const onGrid = (alloc[role] || 0) + (open[role] || 0), ask = asked[role] || 0;
+      const onGrid = gridL[k] || 0, ask = askedL[k] || 0;
       const need = Math.max(ask, onGrid);
       extra += Math.max(0, onGrid - ask);
-      if (need > 0) { reqByRole[role] = need; reqTotal += need; }
+      if (need > 0) { reqByRole[role] = (reqByRole[role] || 0) + need; reqTotal += need; }
     }
     const anyNeedFte = Math.max(alloc[NO_ROLE] || 0, (asked[NO_ROLE] || 0) - extra);
     if (anyNeedFte > 0) { reqByRole[NO_ROLE] = anyNeedFte; reqTotal += anyNeedFte; }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Engineer, Leave } from '../lib/api';
 import { AmountField } from './AmountField';
+import { HistoryButton } from './History';
 
 const LEAVE_TYPES = ['Annual Leave', 'Personal / Carer\'s Leave', 'RDO', 'Leave without Pay', 'Long Service Leave', 'Other'];
 const STATUSES = ['Submitted', 'Approved', 'Declined'];
@@ -61,6 +62,7 @@ export function LeaveModal({ value, engineers, canEdit, onClose, onSave, onDelet
           </div>
         </div>
         <div className="foot">
+          {value.id && <HistoryButton show={canEdit} scope={{ scope: 'leave', id: value.id }} title="this leave" />}
           {l.id && canEdit && <button className="btn left" style={{ color: 'var(--over)' }} onClick={() => onDelete(l.id!)}>Delete</button>}
           <button className="btn" onClick={onClose}>{canEdit ? 'Cancel' : 'Close'}</button>
           {canEdit && (

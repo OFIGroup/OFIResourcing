@@ -13,8 +13,10 @@ rolesRouter.post('/', requireEditor, (req, res) => {
   const name = (req.body?.name || '').toString().trim();
   if (!name) return res.status(400).json({ error: 'name required' });
   const max = db.prepare('SELECT COALESCE(MAX(sort_order),0) m FROM roles').get().m;
+  // resource group: as given, else Project for a "Project …" role and Engineering for everything else
+  const group = (req.body?.role_group || '').toString().trim() || (/project/i.test(name) ? 'Project' : 'Engineering');
   try {
-    const info = db.prepare('INSERT INTO roles(name, sort_order) VALUES(?,?)').run(name, max + 1);
+    const info = db.prepare('INSERT INTO roles(name, sort_order, role_group) VALUES(?,?,?)').run(name, max + 1, group);
     res.json(db.prepare('SELECT * FROM roles WHERE id=?').get(info.lastInsertRowid));
   } catch {
     res.status(400).json({ error: 'That role already exists' });
@@ -111,7 +113,11 @@ rolesRouter.post('/reorder', requireEditor, (req, res) => {
 rolesRouter.patch('/:id', requireEditor, (req, res) => {
   const role = db.prepare('SELECT * FROM roles WHERE id=?').get(req.params.id);
   if (!role) return res.status(404).json({ error: 'role not found' });
+  // { role_group } on its own moves the role to another resource group
+  const group = req.body?.role_group == null ? '' : String(req.body.role_group).trim();
+  if (group && group !== role.role_group) { db.prepare('UPDATE roles SET role_group=? WHERE id=?').run(group, role.id); role.role_group = group; }
   const newName = (req.body?.name || '').toString().trim();
+  if (!newName && group) return res.json({ ...role, allocations: 0, requirements: 0, merged: false });
   if (!newName) return res.status(400).json({ error: 'name required' });
   if (newName === role.name) return res.json(role);
   const existing = db.prepare('SELECT id FROM roles WHERE name=? AND id<>?').get(newName, role.id);

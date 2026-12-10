@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, Delay } from '../lib/api';
 import { fmtFull } from '../lib/dates';
+import { confirmDialog } from './Dialogs';
 
 interface Props {
   projectId: number;
@@ -61,7 +62,7 @@ export function ShiftDelayModal({ projectId, projectLabel, defaultFrom, flash, o
   }
 
   async function doRemove(d: Delay) {
-    if (!confirm(`Remove the ${d.days}-day delay from ${d.from_date}? Work after it pulls back in.`)) return;
+    if (!await confirmDialog(`Remove the ${d.days}-day delay from ${d.from_date}? Work after it pulls back in.`)) return;
     setBusy(true);
     try {
       await api.removeDelay(projectId, d.id);

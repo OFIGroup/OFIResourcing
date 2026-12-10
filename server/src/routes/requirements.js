@@ -18,14 +18,14 @@ requirementsRouter.post('/', requireEditor, (req, res) => {
     return res.status(400).json({ error: 'project_id, start_date, end_date required' });
   }
   const info = db
-    .prepare(`INSERT INTO requirements(project_id, role, required_fte, start_date, end_date, note)
-              VALUES(?,?,?,?,?,?)`)
-    .run(b.project_id, b.role || null, b.required_fte ?? 1.0, b.start_date, b.end_date, b.note || null);
+    .prepare(`INSERT INTO requirements(project_id, role, required_fte, start_date, end_date, note, task)
+              VALUES(?,?,?,?,?,?,?)`)
+    .run(b.project_id, b.role || null, b.required_fte ?? 1.0, b.start_date, b.end_date, b.note || null, (b.task || '').toString().trim() || null);
   res.json(db.prepare('SELECT * FROM requirements WHERE id = ?').get(info.lastInsertRowid));
 });
 
 requirementsRouter.patch('/:id', requireEditor, (req, res) => {
-  const fields = ['role', 'required_fte', 'start_date', 'end_date', 'note'];
+  const fields = ['role', 'required_fte', 'start_date', 'end_date', 'note', 'task'];
   const sets = [];
   const vals = [];
   for (const f of fields) {

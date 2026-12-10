@@ -1,8 +1,9 @@
 import xlsx from 'xlsx';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, initSchema } from './db.js';
+import { db, initSchema, withoutAudit, auditNote } from './db.js';
 import { excelToISO as toISO } from './dates.js';
+import { applyOrders, buildIdMap, captureKeys, captureLog, captureOrders, orderSig, replaceLog } from './history-transfer.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -181,6 +182,51 @@ export function parseExtras(filePath) {
  * Leave / Unavailability / Requirements are replaced only if those sheets are present.
  */
 export function importResourcing(filePath, opts = {}) {
+  // The change history travels with the data: taken from the file's "Change History" sheet when it has one
+  // (an export from v2.8 on), otherwise the history already here is kept. Either way the import re-issues
+  // every row id, so the history is moved onto the new ids afterwards (see lib/history-transfer.js).
+  // The manual row orders (rows dragged into place) travel the same way: from the file's Projects sheet when it
+  // has the columns, otherwise the orders already here are kept.
+  const fromFile = readHistorySheets(filePath);
+  const here = { log: captureLog(), keys: captureKeys(), orders: captureOrders() };
+  const fileOrders = fromFile ? readOrderColumns(filePath) : null; // (their row keys only make sense with the file's own History Keys)
+  const result = withoutAudit(() => importResourcingRows(filePath, opts));
+  const fileMap = fromFile ? buildIdMap(fromFile.keys) : null, hereMap = buildIdMap(here.keys);
+  result.historyEntries = fromFile ? replaceLog(fromFile.log, fileMap) : replaceLog(here.log, hereMap);
+  result.rowOrders = withoutAudit(() => (fileOrders ? applyOrders(fileOrders, fileMap) : applyOrders(here.orders, hereMap)));
+  auditNote('import', result);
+  return result;
+}
+
+/** the Projects sheet's "Grid Row Order" / "Demand Row Order" columns, or null when the file predates them */
+function readOrderColumns(filePath) {
+  const ws = xlsx.readFile(filePath).Sheets['Projects'];
+  if (!ws) return null;
+  const rows = xlsx.utils.sheet_to_json(ws, { raw: true, defval: null });
+  if (!rows.length || !('Grid Row Order' in rows[0])) return null;
+  return rows.filter((r) => r['Grid Row Order'] || r['Demand Row Order'])
+    .map((r) => ({ sig: orderSig(r['Job Number'], r['Project Name']), grid: r['Grid Row Order'] ? String(r['Grid Row Order']) : null, demand: r['Demand Row Order'] ? String(r['Demand Row Order']) : null }));
+}
+
+function readHistorySheets(filePath) {
+  const wb = xlsx.readFile(filePath);
+  const hs = wb.Sheets['Change History'], ks = wb.Sheets['History Keys'];
+  if (!hs || !ks) return null;
+  const text = (v) => (v === null || v === undefined || v === '' ? null : String(v));
+  const num = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+  const log = xlsx.utils.sheet_to_json(hs, { raw: true, defval: null }).map((r) => ({
+    at: text(r['At (UTC)']), batch: text(r['Batch']), user: text(r['User']), user_name: text(r['User Name']), label: text(r['What']),
+    kind: text(r['Kind']), tbl: text(r['Table']), row_key: text(r['Row Key']) ?? '', action: text(r['Action']),
+    project_id: num(r['Project ID']), engineer_id: num(r['Resource ID']), line_id: num(r['Line ID']),
+    old: text(r['Before']), new: text(r['After']), restored_at: text(r['Restored At']),
+  }));
+  const keys = xlsx.utils.sheet_to_json(ks, { raw: true, defval: null })
+    .map((r) => ({ tbl: text(r['Table']), id: num(r['ID']), sig: text(r['Signature']) ?? '' }))
+    .filter((k) => k.tbl && k.id != null);
+  return { log, keys };
+}
+
+function importResourcingRows(filePath, opts = {}) {
   const details = opts.details !== false; // include Resources/Projects/Roles detail sheets unless explicitly disabled
   initSchema();
   const data = parseResourcing(filePath);
@@ -324,7 +370,7 @@ export function importResourcing(filePath, opts = {}) {
     }
     if (extras.requirements) {
       db.exec('DELETE FROM requirements');
-      const ins = db.prepare(`INSERT INTO requirements(project_id, role, required_fte, start_date, end_date, note) VALUES(?,?,?,?,?,?)`);
+      const ins = db.prepare(`INSERT INTO requirements(project_id, role, required_fte, start_date, end_date, note, task) VALUES(?,?,?,?,?,?,?)`);
       for (const r of extras.requirements) {
         const job = rowGet(r, ['job number', 'job']);
         const pname = rowGet(r, ['project', 'project name']);
@@ -334,7 +380,7 @@ export function importResourcing(filePath, opts = {}) {
         if (!pid || !s || !e) continue;
         let role = rowGet(r, ['role']);
         if (role && String(role).trim().toLowerCase() === '(any)') role = null;
-        ins.run(pid, role || null, Number(rowGet(r, ['required fte', 'fte'])) || 1, s, e, rowGet(r, ['note', 'comments']) || null);
+        ins.run(pid, role || null, Number(rowGet(r, ['required fte', 'fte'])) || 1, s, e, rowGet(r, ['note', 'comments']) || null, (rowGet(r, ['task']) || '').toString().trim() || null);
         counts.requirements++;
       }
     }
@@ -442,7 +488,7 @@ export function importResourcing(filePath, opts = {}) {
     // Planned role lines of the allocation grid (the old ones went with their projects above). Rows sharing a
     // project + Line number are one line; open lines carry a row per week, filled ones just name the person.
     if (extras.roleLines) {
-      const insLine = db.prepare('INSERT INTO role_lines(project_id, role, engineer_id) VALUES(?,?,?)');
+      const insLine = db.prepare('INSERT INTO role_lines(project_id, role, engineer_id, task) VALUES(?,?,?,?)');
       const putWeek = db.prepare(`INSERT INTO role_line_weeks(line_id, week_start, percent) VALUES(?,?,?)
                                   ON CONFLICT(line_id, week_start) DO UPDATE SET percent = excluded.percent`);
       const lineIds = new Map(); // "project|line number" → new role_lines id
@@ -456,7 +502,7 @@ export function importResourcing(filePath, opts = {}) {
         let lid = lineIds.get(key);
         if (!lid) {
           const who = (rowGet(r, ['filled by', 'resource', 'assigned to']) || '').toString().trim();
-          lid = insLine.run(pid, role, who ? ensureEng(resolveName(who)) : null).lastInsertRowid;
+          lid = insLine.run(pid, role, who ? ensureEng(resolveName(who)) : null, (rowGet(r, ['task']) || '').toString().trim() || null).lastInsertRowid;
           lineIds.set(key, lid);
           counts.roleLines++;
         }
@@ -491,12 +537,14 @@ export function importResourcing(filePath, opts = {}) {
     }
     if (details && extras.roles) {
       db.exec('DELETE FROM roles');
-      const ins = db.prepare('INSERT OR IGNORE INTO roles(name, sort_order) VALUES(?, ?)');
+      const ins = db.prepare('INSERT OR IGNORE INTO roles(name, sort_order, role_group) VALUES(?, ?, ?)');
       extras.roles.forEach((r, i) => {
         const name = (rowGet(r, ['role', 'name']) || '').toString().trim();
         if (!name) return;
         const ord = rowGet(r, ['order', 'sort order']);
-        ins.run(name, ord != null && Number.isFinite(Number(ord)) ? Number(ord) : i);
+        // no Group column (an older export): "Project …" roles are project resources, the rest engineering
+        const group = (rowGet(r, ['group', 'role group', 'resource group']) || '').toString().trim() || (/project/i.test(name) ? 'Project' : 'Engineering');
+        ins.run(name, ord != null && Number.isFinite(Number(ord)) ? Number(ord) : i, group);
         counts.roles++;
       });
     }

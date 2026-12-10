@@ -56,7 +56,9 @@ allocationsRouter.patch('/:id', requireEditor, (req, res) => {
 // Set a resource's allocation to a project for ONE week (Mon–Sun) to `percent`. Clears the resource's
 // existing coverage of that week (splitting/trimming straddling ranges), then inserts a single Mon–Sun
 // allocation at the new percent (or nothing if 0). Runs inside the caller's transaction.
-export function setWeekOnce(eng, proj, wkStart, pct, role, email) {
+// `task`: the task name for the week. Left out, the week keeps the task it already had (so changing a week's %
+// on the grid no longer wipes the task off it).
+export function setWeekOnce(eng, proj, wkStart, pct, role, email, task) {
   const [y, m, d] = wkStart.split('-').map(Number);
   const wkEnd = new Date(Date.UTC(y, m - 1, d) + 6 * 86400000).toISOString().slice(0, 10); // Sunday
   const overlapping = db.prepare(
@@ -64,6 +66,7 @@ export function setWeekOnce(eng, proj, wkStart, pct, role, email) {
   ).all(eng, proj, wkEnd, wkStart);
   const insAfter = db.prepare(`INSERT INTO allocations(engineer_id,project_id,task_name,role,percent,start_date,end_date,percent_complete,status,comments,predecessors)
                                VALUES(?,?,?,?,?, date(?, '+1 day'), ?, ?,?,?,?)`);
+  const keepTask = (task ?? '').toString().trim() || overlapping.find((a) => a.task_name)?.task_name || null;
   for (const a of overlapping) {
     const before = a.start_date < wkStart, after = a.end_date > wkEnd;
     if (before && after) {
@@ -78,8 +81,8 @@ export function setWeekOnce(eng, proj, wkStart, pct, role, email) {
     }
   }
   if (pct > 0) {
-    db.prepare(`INSERT INTO allocations(engineer_id,project_id,role,percent,start_date,end_date,updated_by) VALUES(?,?,?,?,?,?,?)`)
-      .run(eng, proj, role || null, pct, wkStart, wkEnd, email);
+    db.prepare(`INSERT INTO allocations(engineer_id,project_id,role,task_name,percent,start_date,end_date,updated_by) VALUES(?,?,?,?,?,?,?,?)`)
+      .run(eng, proj, role || null, keepTask, pct, wkStart, wkEnd, email);
   }
 }
 const clampPct = (v) => Math.max(0, Math.min(500, Math.round(Number(v) || 0)));
@@ -108,7 +111,7 @@ allocationsRouter.post('/set-week', requireEditor, (req, res) => {
   const b = req.body || {};
   const eng = Number(b.engineer_id), proj = Number(b.project_id);
   if (!eng || !proj || !isMonday(b.week_start)) return res.status(400).json({ error: 'engineer_id, project_id and week_start (YYYY-MM-DD) required' });
-  db.transaction(() => { setWeekOnce(eng, proj, b.week_start, clampPct(b.percent), b.role || null, req.user.email); coalesce(proj, eng); })();
+  db.transaction(() => { setWeekOnce(eng, proj, b.week_start, clampPct(b.percent), b.role || null, req.user.email, b.task_name); coalesce(proj, eng); })();
   res.json({ ok: true });
 });
 
@@ -119,7 +122,7 @@ allocationsRouter.post('/set-weeks', requireEditor, (req, res) => {
   const valid = cells.filter((c) => Number(c.engineer_id) && Number(c.project_id) && isMonday(c.week_start));
   db.transaction(() => {
     const pairs = new Set();
-    for (const c of valid) { setWeekOnce(Number(c.engineer_id), Number(c.project_id), c.week_start, clampPct(c.percent), c.role || null, req.user.email); pairs.add(`${c.project_id}:${c.engineer_id}`); }
+    for (const c of valid) { setWeekOnce(Number(c.engineer_id), Number(c.project_id), c.week_start, clampPct(c.percent), c.role || null, req.user.email, c.task_name); pairs.add(`${c.project_id}:${c.engineer_id}`); }
     for (const p of pairs) { const [pr, en] = p.split(':').map(Number); coalesce(pr, en); }
   })();
   res.json({ count: valid.length });

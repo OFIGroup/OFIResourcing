@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, Project, Role, Roster, RosterMember } from '../lib/api';
+import { confirmDialog } from './Dialogs';
 
 interface Props {
   project: Project;
@@ -139,7 +140,7 @@ export function RosterModal({ project, roles, onClose, onApplied, flash }: Props
         </div>
         <div className="foot">
           {roster && <button className="btn left ghost del" disabled={busy}
-            onClick={() => { if (confirm('Clear the roster definition? Allocations already applied are left as they are.')) run(async () => { await api.deleteRoster(project.id); flash('Roster cleared'); onClose(); }); }}>Clear roster</button>}
+            onClick={async () => { if (await confirmDialog('Clear the roster definition? Allocations already applied are left as they are.')) run(async () => { await api.deleteRoster(project.id); flash('Roster cleared'); onClose(); }); }}>Clear roster</button>}
           <button className="btn" onClick={onClose}>Close</button>
           <button className="btn primary" disabled={busy || !roster || members.length === 0} onClick={apply} title="Rewrite these people's allocations on this project into on-week blocks">Apply roster</button>
         </div>

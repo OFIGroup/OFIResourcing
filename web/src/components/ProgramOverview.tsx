@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type Ref } from 'react';
-import { Allocation, api, Engineer, isProspect, Manager, Project, projectWeight, projectWeights, Requirement, Role, RoleLine } from '../lib/api';
+import { Allocation, api, Engineer, isProspect, Manager, Project, projectWeight, projectWeights, Requirement, Role, ROLE_GROUPS, roleGroupOf, RoleLine } from '../lib/api';
 import { addDays, eachDay, fmtFull, fmtMonth, isWeekend, parseISO, startOfWeek, todayISO } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
 import { textWidth } from '../lib/measure';
-import { buildProjectPlan } from '../lib/plan';
+import { buildProjectLines, rollupByRole, runsWithTotal } from '../lib/plan';
 import { UnlistedRoles } from './UnlistedRoles';
+import { useDataChanged } from './History';
+import { useColWidth } from '../lib/colwidth';
 
 // measured in bold so the estimate errs wide (the job number is bold; a too-narrow track would clip the label)
 const PLABEL_FONT = 'bold 11px "Helvetica Neue", Helvetica, Arial, sans-serif';
@@ -38,12 +40,18 @@ function monthBuckets(fromISO: string, toISO: string): Month[] {
 const money0 = (n: number) => n.toFixed(1);
 
 // Shared geometry so the Gantt and the FTE matrix line up by date.
-const SIDE = 200;    // left label column
-const MONTH_W = 54;  // px per month column
+const SIDE_DEFAULT = 200; // left label column's starting width — drag its edge to resize (shared by all three panels)
+const MONTH_W = 54;  // px per month column, before the page has been measured
+const MIN_MONTH_W = 30, MAX_MONTH_W = 400;
 const SUM_W = 64;    // Σ total column
 
 // shown after a future prospect's name on its bar
 const confNote = (r: { conf: number | null }) => (r.conf != null ? ` · ${r.conf}% confidence` : '');
+
+// One line of a project's demand — a role doing a task, whether entered as a requirement or planned on the
+// allocation grid (see lib/plan). `segs` = what it needs over time and how much of that has someone assigned.
+type Seg = { start: string; end: string; fte: number; assigned: number };
+interface DemandLine { key: string; role: string; task: string; segs: Seg[]; peak: number; short: number; }
 
 interface GanttRow {
   id: number; job_number: string | null; name: string; color: string; from: string; to: string;
@@ -53,6 +61,18 @@ interface GanttRow {
   idle: boolean;       // nothing current or upcoming on it (no bar; from/to are '')
   lastEnd: string | null; // idle only: when its last (past) work ended, if it ever had any
 }
+
+// How the project rows of the Gantt can be grouped (each group is a foldable heading; rows keep the chosen order inside it).
+type GroupKey = 'none' | 'manager' | 'client' | 'category';
+const GROUPS: { key: GroupKey; label: string; none: string }[] = [
+  { key: 'none', label: 'None', none: '' },
+  { key: 'manager', label: 'Project manager', none: 'No project manager' },
+  { key: 'client', label: 'Client', none: 'No client' },
+  { key: 'category', label: 'Category', none: 'No category' },
+];
+const GROUP_STORE = 'ofi_po_group';
+const storedGroup = (): GroupKey => { try { const v = localStorage.getItem(GROUP_STORE) as GroupKey; return GROUPS.some((g) => g.key === v) ? v : 'none'; } catch { return 'none'; } };
+interface GanttGroup { key: string; label: string; rows: GanttRow[]; }
 
 // How the project rows of the Gantt can be ordered.
 type SortKey = 'start' | 'number' | 'name' | 'end' | 'resources';
@@ -75,8 +95,11 @@ function storedSort(): { key: SortKey; desc: boolean } {
 // Portfolio Gantt on the SAME month geometry as the matrix: each bar is positioned by month-fraction so
 // its edges land on the month columns below. Clicking a project expands its own requirement bars beneath
 // it. Horizontal scroll is synced with the matrix; the whole section collapses via its header chevron.
-function ProjectsGantt({ rows, months, monthW, reqsByProject, noteOf, expanded, onToggleProject, onEditProject, onOpenDemand, collapsed, onToggleSection, scrollRef, onScroll }: {
-  rows: GanttRow[]; months: Month[]; monthW: number; reqsByProject: Map<number, Requirement[]>;
+function ProjectsGantt({ side: SIDE, onResizeSide, onResetSide, rows, groups, foldedGroups, onToggleGroup, months, monthW, linesByProject, noteOf, expanded, onToggleProject, onEditProject, onOpenDemand, collapsed, onToggleSection, scrollRef, onScroll }: {
+  side: number; onResizeSide: (e: React.PointerEvent) => void; onResetSide: () => void; // the label column's width, and dragging it
+  rows: GanttRow[]; months: Month[]; monthW: number;
+  linesByProject: Map<number, DemandLine[]>; // each project's demand, line by line
+  groups: GanttGroup[] | null; foldedGroups: Set<string>; onToggleGroup: (key: string) => void; // "Group by" — null = one flat list
   noteOf: (r: GanttRow) => string; // text shown after the project name on its bar
   expanded: Set<number>; onToggleProject: (id: number) => void; onEditProject: (id: number) => void;
   onOpenDemand: (id: number) => void;
@@ -108,19 +131,40 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, noteOf, expanded, 
         <div className="pg-hrow" style={{ width: rowW }}>
           <div className="pg-side pg-hside">
             <button className="pg-collapse" onClick={onToggleSection} title={collapsed ? 'Expand projects' : 'Collapse projects'}>{collapsed ? '▸' : '▾'} Projects ({rows.length})</button>
+            <span className="col-resize" onPointerDown={onResizeSide} onDoubleClick={onResetSide} title="Drag to resize this column · double-click to reset" />
           </div>
           {months.map((m, i) => <div key={m.key} className={`pg-mlabel ${m.firstOfYear ? 'yr' : ''}`} style={{ left: SIDE + i * monthW }}>{m.label}{m.firstOfYear ? <span className="pg-yr">{m.year}</span> : null}</div>)}
         </div>
-        {!collapsed && rows.map((r) => {
-          const qs = reqsByProject.get(r.id) || [];
-          const canExpand = qs.length > 0;
+        {!collapsed && (groups ?? [{ key: '', label: '', rows }]).map((sec) => {
+          const grouped = groups !== null;
+          const folded = grouped && foldedGroups.has(sec.key);
+          const dated = sec.rows.filter((x) => !x.idle);
+          const gFrom = dated.reduce((m, x) => (x.from < m ? x.from : m), dated[0]?.from ?? '');
+          const gTo = dated.reduce((m, x) => (x.to > m ? x.to : m), dated[0]?.to ?? '');
+          return (
+          <Fragment key={'sec' + sec.key}>
+            {grouped && (
+              <div className="pg-row pg-grouphead" style={{ width: rowW }} onClick={() => onToggleGroup(sec.key)}
+                title={`${sec.label} — ${sec.rows.length} project${sec.rows.length === 1 ? '' : 's'}${dated.length ? ` · ${fmtFull(gFrom)} → ${fmtFull(gTo)}` : ''} (click to ${folded ? 'expand' : 'fold'})`}>
+                <div className="pg-side">
+                  <span className="pg-exp">{folded ? '▸' : '▾'}</span>
+                  <span className="pg-name"><b>{sec.label}</b></span>
+                  <span className="pg-gcount">{sec.rows.length}</span>
+                </div>
+                {dated.length > 0 && <div className="pg-groupspan" style={{ left: SIDE + xT(gFrom), width: Math.max(4, xT(addDays(gTo, 1)) - xT(gFrom)) }} />}
+              </div>
+            )}
+            {!folded && sec.rows.map((r) => {
+          const ls = linesByProject.get(r.id) || [];
+          const canExpand = ls.length > 0;
+          const lines = ls.length;
           const open = expanded.has(r.id);
           return (
             <Fragment key={r.id}>
               <div className={`pg-row pg-clickable`} style={{ width: rowW }}
                 onClick={canExpand ? () => onToggleProject(r.id) : undefined}
                 onDoubleClick={() => onOpenDemand(r.id)}>
-                <div className={`pg-side${r.idle ? ' pg-idleside' : ''}`} title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${r.idle ? ' — no upcoming work planned' : ''}${canExpand ? ` — ${qs.length} requirement${qs.length === 1 ? '' : 's'} (click to expand)` : ''} · double-click → project demand`}>
+                <div className={`pg-side${r.idle ? ' pg-idleside' : ''}`} title={`${r.job_number ? r.job_number + ' · ' : ''}${r.name}${r.idle ? ' — no upcoming work planned' : ''}${canExpand ? ` — ${lines} line${lines === 1 ? '' : 's'} of demand (click to expand)` : ''} · double-click → project demand`}>
                   <span className="pg-exp">{canExpand ? (open ? '▾' : '▸') : ''}</span>
                   <span className="pg-name">{r.job_number ? <b>{r.job_number}</b> : null} {r.name}</span>
                   <button className="pg-edit" title="Edit project" aria-label={`Edit ${r.job_number ? r.job_number + ' ' : ''}${r.name}`}
@@ -148,18 +192,33 @@ function ProjectsGantt({ rows, months, monthW, reqsByProject, noteOf, expanded, 
                   </div>
                 </div>}
               </div>
-              {open && qs.map((q) => (
-                <div className="pg-row pg-subrow" key={'q' + q.id} style={{ width: rowW }}>
-                  <div className="pg-side pg-subside" title={`${q.role || 'Any role'} — ${q.required_fte} FTE · ${fmtFull(q.start_date)} → ${fmtFull(q.end_date)}`}>
-                    {q.role || <span className="muted">Any role</span>} — <b>{q.required_fte}</b> FTE
+              {open && ls.map((l) => {
+                const label = l.role === UNSPEC ? 'Any role' : l.role;
+                const fmt = (v: number) => String(Math.round(v * 100) / 100);
+                return (
+                  <div className="pg-row pg-subrow" key={'l' + l.key} style={{ width: rowW }}>
+                    <div className="pg-side pg-subside" title={`${label}${l.task ? ` · ${l.task}` : ''} — up to ${fmt(l.peak)} FTE${l.short > 0.005 ? ` · up to ${fmt(l.short)} with nobody assigned` : ''}`}>
+                      {l.role === UNSPEC ? <span className="muted">Any role</span> : l.role}{l.task ? <span className="muted"> · {l.task}</span> : null} — <b>{fmt(l.peak)}</b> FTE
+                      {l.short > 0.005 && <span className="pg-unfilled"> · <b>{fmt(l.short)}</b> unfilled</span>}
+                    </div>
+                    {l.segs.map((b, k) => {
+                      const unfilled = Math.round((b.fte - b.assigned) * 100) / 100;
+                      const none = b.assigned <= 0.005;
+                      return (
+                        <div key={k} className={`pg-bar pg-subbar${none ? ' pg-openbar' : unfilled > 0.005 ? ' pg-partbar' : ''}`}
+                          style={{ left: SIDE + xT(b.start), width: Math.max(4, xT(addDays(b.end, 1)) - xT(b.start)), ...(none ? {} : { backgroundColor: r.color }) }}
+                          title={`${label}${l.task ? ` · ${l.task}` : ''} · ${fmt(b.fte)} FTE needed, ${fmt(b.assigned)} assigned${unfilled > 0.005 ? `, ${fmt(unfilled)} unfilled` : ''}\n${fmtFull(b.start)} → ${fmtFull(b.end)}`}>
+                          <span className="pg-bar-label">{fmt(b.fte)} FTE{unfilled > 0.005 ? (none ? ' unfilled' : ` · ${fmt(unfilled)} unfilled`) : ''}</span>
+                        </div>
+                      );
+                    })}
                   </div>
-                  <div className="pg-bar pg-subbar" style={{ left: SIDE + xT(q.start_date), width: Math.max(4, xT(addDays(q.end_date, 1)) - xT(q.start_date)), background: r.color }}
-                    title={`${q.role || 'Any role'} · ${q.required_fte} FTE\n${fmtFull(q.start_date)} → ${fmtFull(q.end_date)}`}>
-                    <span className="pg-bar-label">{q.required_fte} FTE{q.role ? ` · ${q.role}` : ''}</span>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </Fragment>
+          );
+        })}
+          </Fragment>
           );
         })}
       </div>
@@ -189,6 +248,15 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   const [loaded, setLoaded] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [showUnlisted, setShowUnlisted] = useState(false); // expand the "not in the role list" demand rows
+  // resource groups (Engineering / Project) whose role rows are folded away, leaving just the group total
+  const [foldedGroups, setFoldedGroups] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem('ofi_po_groups') || '[]') as string[]); } catch { return new Set(); }
+  });
+  const toggleGroup = (g: string) => setFoldedGroups((s) => {
+    const nx = new Set(s); nx.has(g) ? nx.delete(g) : nx.add(g);
+    try { localStorage.setItem('ofi_po_groups', JSON.stringify([...nx])); } catch { /* ignore */ }
+    return nx;
+  });
   const [fixOpen, setFixOpen] = useState(false);            // the role clean-up tool
 
   // one shared horizontal scrollbar drives all three panels (they have no horizontal scrollbar of their own)
@@ -200,8 +268,24 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   const onHbarScroll = () => { const sl = hbarRef.current?.scrollLeft ?? 0; for (const r of [ganttRef, demandRef, committedRef]) if (r.current) r.current.scrollLeft = sl; };
 
   // zoom + section collapse + per-project expand state
-  const [monthW, setMonthW] = useState(MONTH_W);
+  // Timescale: by default the months stretch to fill the page; － / ＋ set a fixed width instead (Fit goes back).
+  const [manualW, setManualW] = useState<number | null>(null);
+  // the left label column (project / role / resource names) can be dragged wider or narrower
+  const [SIDE, dragSide, resetSide] = useColWidth('ofi_po_side_w', SIDE_DEFAULT, 140, 640);
+  const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null);
+  const [availW, setAvailW] = useState(0);
+  useEffect(() => {
+    if (!sectionsEl) return;
+    const update = () => { if (sectionsEl.clientWidth > 0) setAvailW(sectionsEl.clientWidth); };
+    update();
+    const ro = new ResizeObserver(update); ro.observe(sectionsEl);
+    return () => ro.disconnect();
+  }, [sectionsEl]);
   const [sort, setSort] = useState(storedSort); // order of the project rows; remembered between visits
+  const [groupBy, setGroupBy] = useState<GroupKey>(storedGroup); // grouping of the project rows; remembered too
+  const changeGroup = (g: GroupKey) => { setGroupBy(g); setFoldedProjGroups(new Set()); try { localStorage.setItem(GROUP_STORE, g); } catch { /* ignore */ } };
+  const [foldedProjGroups, setFoldedProjGroups] = useState<Set<string>>(new Set());
+  const toggleProjGroup = (k: string) => setFoldedProjGroups((s) => { const nx = new Set(s); nx.has(k) ? nx.delete(k) : nx.add(k); return nx; });
   const changeSort = (next: { key: SortKey; desc: boolean }) => {
     setSort(next);
     try { localStorage.setItem(SORT_STORE, JSON.stringify(next)); } catch { /* ignore */ }
@@ -219,6 +303,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
       .finally(() => setLoaded(true));
     api.managers().then(setManagers).catch(() => {});
   }, [flash, reloadTick]);
+  useDataChanged(() => setReloadTick((t) => t + 1)); // something was restored from the recycle bin
 
   // keep the open modal's values fresh if the project list refreshes after a save
   useEffect(() => {
@@ -316,8 +401,10 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const Rby = byProject(R), Aby = byProject(A), Lby = byProject(L);
     const unfilled = new Map<string, number[]>();
     const projNeed = new Map<number, number[]>();
+    const linesByProject = new Map<number, DemandLine[]>(); // each project's demand, line by line (role + task)
     for (const pid of pspan.keys()) {
-      const plans = buildProjectPlan(workdays, Rby.get(pid) ?? [], Aby.get(pid) ?? [], Lby.get(pid) ?? []);
+      const projLines = buildProjectLines(workdays, Rby.get(pid) ?? [], Aby.get(pid) ?? [], Lby.get(pid) ?? []);
+      const plans = rollupByRole(workdays.length, projLines); // per role = its lines added together
       const w = weightOf(pid);
       const need = blank();
       for (const [role, plan] of plans) {
@@ -331,6 +418,13 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
         }
       }
       projNeed.set(pid, need);
+      const dl: DemandLine[] = [];
+      for (const l of projLines.values()) {
+        const segs = runsWithTotal(workdays, l.demand, l.alloc).map((s) => ({ start: s.start, end: s.end, fte: s.fte, assigned: Math.min(s.fte, s.total) }));
+        if (!segs.length) continue;
+        dl.push({ key: l.key, role: l.role, task: l.task, segs, peak: Math.max(...segs.map((s) => s.fte)), short: Math.max(...segs.map((s) => s.fte - s.assigned)) });
+      }
+      if (dl.length) linesByProject.set(pid, dl.sort((a, b) => ((roleOrder.get(a.role) ?? 1e5) - (roleOrder.get(b.role) ?? 1e5)) || a.role.localeCompare(b.role) || a.task.localeCompare(b.task)));
     }
     // divide every cell by its month's working-day count → average FTE for the month
     const avg = (row: number[]) => row.map((v, i) => (months[i].workdays ? v / months[i].workdays : 0));
@@ -367,7 +461,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const maxDemandCell = Math.max(1, ...demandRows.flatMap((r) => r.cells));
     const idleCount = ganttRows.filter((r) => r.idle).length;
 
-    return { idleCount, months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, reqsByProject };
+    return { idleCount, months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows: ganttRows, linesByProject };
   }, [reqs, allocs, roleLines, activeProjIds, engById, roles, projects]);
 
   // the project rows in the chosen order (ties fall back to start date, then job number)
@@ -391,11 +485,40 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     return [...model.projectRows].sort((a, b) => (byDate ? idleCmp(a, b) : 0) || (sort.key === 'number' && unnumbered(a) !== unnumbered(b) ? (unnumbered(a) ? 1 : -1) : 0) || (dir * cmp[sort.key](a, b)) || (sort.key === 'start' ? dir : 1) * byStart(a, b));
   }, [model, sort]);
 
+  // the same rows under group headings, when "Group by" is on (groups A→Z, the unassigned ones last)
+  const projectGroups = useMemo<GanttGroup[] | null>(() => {
+    if (groupBy === 'none') return null;
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const mgr = new Map(managers.map((m) => [m.id, m.name]));
+    const valueOf = (r: GanttRow) => {
+      const p = byId.get(r.id);
+      if (!p) return '';
+      if (groupBy === 'manager') return ((p.manager_id != null ? mgr.get(p.manager_id) : '') || p.pm || '').trim(); // the linked login, else the PM typed on the project
+      if (groupBy === 'client') return (p.site || '').trim();
+      return (p.category || '').trim();
+    };
+    const m = new Map<string, GanttGroup>();
+    for (const r of sortedRows) {
+      const v = valueOf(r), k = v.toLowerCase();
+      let g = m.get(k); if (!g) m.set(k, (g = { key: k || '(none)', label: v || GROUPS.find((x) => x.key === groupBy)!.none, rows: [] }));
+      g.rows.push(r);
+    }
+    return [...m.entries()].sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : a[0].localeCompare(b[0], undefined, { numeric: true }))).map(([, g]) => g);
+  }, [groupBy, sortedRows, projects, managers]);
+
   if (!loaded) return <div className="muted" style={{ padding: 24 }}>Loading pipeline overview…</div>;
   if (!model) return <div className="muted" style={{ padding: 24 }}>No projects yet (or all of them are archived).</div>;
 
-  const { idleCount, months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, reqsByProject } = model;
+  const { idleCount, months, demandRows, unlistedRows, unlistedTotal, supplyRows, unfilledRows, totalDemand, totalSupply, totalUnfilled, totalNeeded, maxDemandCell, span, projectRows, linesByProject } = model;
   const rowTotal = (cells: number[]) => cells.reduce((s, v) => s + v, 0);
+  // Demand by resource group: every role in the managed list is an Engineering or a Project resource (set in
+  // Manage → Roles). Both groups always show, so leadership sees each total even when one is empty.
+  const groupOfRole = new Map(roles.map((r) => [r.name, roleGroupOf(r)]));
+  const groupNames = [...new Set([...ROLE_GROUPS, ...roles.map((r) => roleGroupOf(r))])];
+  const demandGroups = groupNames.map((g) => {
+    const rows = demandRows.filter((r) => groupOfRole.get(r.key) === g);
+    return { name: g, rows, total: months.map((_, i) => rows.reduce((sum, r) => sum + r.cells[i], 0)) };
+  });
 
   const demandBg = (v: number) => (v < 0.05 ? undefined : `rgba(31,99,167,${Math.min(0.82, 0.12 + (v / maxDemandCell) * 0.7)})`);
   const demandFg = (v: number) => (v / maxDemandCell > 0.55 ? '#fff' : '#17324a');
@@ -407,6 +530,10 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
   const supplyFg = (v: number) => (v > 1.05 ? '#fff' : '#1f3d1a');
   const unfilledBg = (v: number) => (v < 0.05 ? undefined : `rgba(232,152,23,${Math.min(0.8, 0.18 + v * 0.3)})`);
 
+  // fit: share the page width between the months (less the label + Σ columns and a scrollbar's width);
+  // a long pipeline stops shrinking at MIN_MONTH_W and scrolls instead
+  const fitW = availW ? Math.min(MAX_MONTH_W, Math.max(MIN_MONTH_W, Math.floor((availW - SIDE - SUM_W - 20) / months.length))) : MONTH_W;
+  const monthW = manualW ?? fitW;
   const tableW = SIDE + months.length * monthW + SUM_W;
   const monthIndex = new Map(months.map((m, i) => [m.key, i]));
   const goToday = () => {
@@ -416,10 +543,10 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
     const frac = monthIndex.has(key) ? (Number(t.slice(8, 10)) - 1) / new Date(Date.UTC(yy, mm, 0)).getUTCDate() : 0;
     setScrollLeft(Math.max(0, (i + frac) * monthW - monthW));
   };
-  const zoomIn = () => setMonthW((w) => Math.min(160, w + 14));
-  const zoomOut = () => setMonthW((w) => Math.max(30, w - 14));
+  const zoomIn = () => setManualW(Math.min(MAX_MONTH_W, monthW + 14));
+  const zoomOut = () => setManualW(Math.max(MIN_MONTH_W, monthW - 14));
   return (
-    <div className="po-page">
+    <div className="po-page" style={{ ['--po-side' as string]: `${SIDE}px` } as React.CSSProperties}>
       <div className="po-head">
         <h2>Pipeline Overview</h2>
         <span className="muted">Current and upcoming work · {fmtFull(span.from)} → {fmtFull(span.to)} · {projectRows.length} project{projectRows.length === 1 ? '' : 's'}{idleCount ? <> · <b className="po-idlecount" title="Projects that aren't archived but have no requirements, allocations or planned roles from this week on">{idleCount} with nothing planned</b></> : null} · monthly FTE, weekends excluded</span>
@@ -433,7 +560,14 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
               title={sort.desc ? 'Descending — click for ascending' : 'Ascending — click for descending'}
               aria-label={sort.desc ? 'Sorted descending' : 'Sorted ascending'}>{sort.desc ? '↓' : '↑'}</button>
           </label>
+          <label className="po-sort" title="Group the project rows under headings">
+            <span>Group by</span>
+            <select value={groupBy} onChange={(e) => changeGroup(e.target.value as GroupKey)}>
+              {GROUPS.map((g) => <option key={g.key} value={g.key}>{g.label}</option>)}
+            </select>
+          </label>
           <span className="btn-group" title="Timescale">
+            <button className={manualW == null ? 'active' : ''} onClick={() => setManualW(null)} title="Fit the whole pipeline to the page width">Fit</button>
             <button onClick={zoomOut} title="Zoom out — compress the timescale" aria-label="Zoom out">－</button>
             <button onClick={zoomIn} title="Zoom in — expand the timescale" aria-label="Zoom in">＋</button>
           </span>
@@ -441,8 +575,8 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
         </span>
       </div>
 
-      <div className="po-sections">
-        <ProjectsGantt rows={sortedRows} months={months} monthW={monthW} reqsByProject={reqsByProject}
+      <div className="po-sections" ref={setSectionsEl}>
+        <ProjectsGantt side={SIDE} onResizeSide={dragSide} onResetSide={resetSide} rows={sortedRows} groups={projectGroups} foldedGroups={foldedProjGroups} onToggleGroup={toggleProjGroup} months={months} monthW={monthW} linesByProject={linesByProject}
           noteOf={(r) => confNote(r) + (sort.key === 'resources' ? ` · peak ${r.peak.toFixed(1)} FTE` : '')}
           expanded={expanded} onToggleProject={toggleProject}
           onEditProject={(id) => setEditProject(projects.find((p) => p.id === id) ?? null)}
@@ -459,20 +593,34 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
           </colgroup>
           <thead>
             <tr>
-              <th className="po-corner"><button className="po-collapse" onClick={() => setShowDemand((v) => !v)} title={showDemand ? 'Collapse section' : 'Expand section'}>{showDemand ? '▾' : '▸'} Required roles (demand)</button></th>
+              <th className="po-corner"><button className="po-collapse" onClick={() => setShowDemand((v) => !v)} title={showDemand ? 'Collapse section' : 'Expand section'}>{showDemand ? '▾' : '▸'} Required roles (demand)</button><span className="col-resize" onPointerDown={dragSide} onDoubleClick={resetSide} title="Drag to resize this column · double-click to reset" /></th>
               {months.map((m) => <th key={m.key} className={`po-mcol ${m.firstOfYear ? 'yr' : ''}`}>{m.label}<span className="po-yr">{m.firstOfYear ? m.year : ''}</span></th>)}
               <th className="po-total-col">Σ FTE-mo</th>
             </tr>
           </thead>
           <tbody>
             {showDemand && demandRows.length === 0 && unlistedRows.length === 0 && <tr><td className="po-rowlabel">—</td><td colSpan={months.length + 1} className="muted" style={{ padding: 10 }}>No demand from here on.</td></tr>}
-            {showDemand && demandRows.map((r) => (
-              <tr key={r.key}>
-                <td className="po-rowlabel">{r.label}</td>
-                {r.cells.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`} style={{ background: demandBg(v), color: demandFg(v) }}>{v >= 0.05 ? money0(v) : ''}</td>)}
-                <td className="po-total">{rowTotal(r.cells).toFixed(1)}</td>
-              </tr>
-            ))}
+            {showDemand && demandGroups.map((g) => {
+              const folded = foldedGroups.has(g.name);
+              return (
+                <Fragment key={'g' + g.name}>
+                  <tr className="po-grouprow">
+                    <td className="po-rowlabel" title={`${g.name} resources required each month — the total of the ${g.rows.length} ${g.name.toLowerCase()} role${g.rows.length === 1 ? '' : 's'} with demand. Which roles belong to it is set in Manage → Roles.`}>
+                      <button className="po-collapse" onClick={() => toggleGroup(g.name)} disabled={!g.rows.length}>{g.rows.length ? (folded ? '▸' : '▾') : '·'} {g.name} resources</button>
+                    </td>
+                    {g.total.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                    <td className="po-total">{rowTotal(g.total).toFixed(1)}</td>
+                  </tr>
+                  {!folded && g.rows.map((r) => (
+                    <tr key={r.key} className="po-grouprole">
+                      <td className="po-rowlabel">{r.label}</td>
+                      {r.cells.map((v, i) => <td key={i} className={`po-cell${months[i].firstOfYear ? ' yr' : ''}`} style={{ background: demandBg(v), color: demandFg(v) }}>{v >= 0.05 ? money0(v) : ''}</td>)}
+                      <td className="po-total">{rowTotal(r.cells).toFixed(1)}</td>
+                    </tr>
+                  ))}
+                </Fragment>
+              );
+            })}
             {showDemand && unlistedRows.length > 0 && (
               <tr className="po-unlisted-head">
                 <td className="po-rowlabel" title="Work tagged with a role name that isn't in the role list (or with no role). It still counts toward the total, but can't be matched to requirements or totalled by role until it is fixed.">
@@ -508,7 +656,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
             </colgroup>
             <thead>
               <tr>
-                <th className="po-corner"><button className="po-collapse" onClick={() => setShowSupply((v) => !v)} title={showSupply ? 'Collapse section' : 'Expand section'}>{showSupply ? '▾' : '▸'} {unfilledRows.length ? 'Resources + unfilled roles' : 'Resources (committed)'}</button></th>
+                <th className="po-corner"><button className="po-collapse" onClick={() => setShowSupply((v) => !v)} title={showSupply ? 'Collapse section' : 'Expand section'}>{showSupply ? '▾' : '▸'} {unfilledRows.length ? 'Resources + unfilled roles' : 'Resources (committed)'}</button><span className="col-resize" onPointerDown={dragSide} onDoubleClick={resetSide} title="Drag to resize this column · double-click to reset" /></th>
                 {months.map((m) => <th key={m.key} className={`po-mcol ${m.firstOfYear ? 'yr' : ''}`}>{m.label}<span className="po-yr">{m.firstOfYear ? m.year : ''}</span></th>)}
                 <th className="po-total-col">Σ FTE-mo</th>
               </tr>
@@ -558,7 +706,7 @@ export function ProgramOverview({ engineers, projects, roles, canSeeRates = fals
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(89,161,79,0.5)' }} /> committed ≤ 1 FTE</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(200,50,50,0.7)' }} /> over-allocated (&gt; 1 FTE)</span>
         <span className="po-leg"><i className="sw" style={{ background: 'rgba(232,152,23,0.6)' }} /> unfilled role (open role or requirement with nobody assigned)</span>
-        <span className="muted">Demand counts each project's requirements and everything on its allocation grid, whichever is larger. Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. The first month counts from the current week on; earlier work is left out. Future prospects are counted at their confidence %.</span>
+        <span className="muted">Demand counts each project's requirements and everything on its allocation grid, whichever is larger, and is totalled by resource group (Engineering / Project — set per role in Manage → Roles). Each cell is the average FTE for that month (a half-month requirement shows ~half its FTE). Σ = FTE-months over the span. The first month counts from the current week on; earlier work is left out. Future prospects are counted at their confidence %.</span>
       </div>
 
       {fixOpen && (

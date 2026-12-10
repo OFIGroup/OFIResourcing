@@ -43,6 +43,7 @@ export interface Project {
   category: string | null; status: string | null; hard_deadline: string | null; color: string | null; sort_order: number;
   archived?: number; manager_id?: number | null; brief?: string | null;
   confidence?: number; // 0–100: how likely a FUTURE PROSPECTS project is to go ahead (ignored for other categories)
+  grid_order?: string | null; demand_order?: string | null; // manual row order on the Allocation grid / Project demand (JSON row keys)
 }
 
 // A "future prospect" is work that isn't won yet. Its allocations and requirements count toward resource
@@ -61,7 +62,23 @@ export interface Allocation {
   percent_complete: number; status: string | null; comments: string | null;
   engineer_name?: string; project_name?: string; job_number?: string | null; project_color?: string | null; category?: string | null;
 }
-export interface Role { id: number; name: string; sort_order: number; }
+export interface Role { id: number; name: string; sort_order: number; role_group?: string; }
+// The kinds of resource a role can be. The Pipeline Overview totals demand by these. (Administration comes later.)
+export const ROLE_GROUPS = ['Engineering', 'Project'];
+export const roleGroupOf = (r: Pick<Role, 'role_group'> | undefined) => r?.role_group || 'Engineering';
+
+// ---- change history ----
+// What to show history for. A project / resource can be `deep`: everything that happened on it, not just its own details.
+export type HistoryScope =
+  | { scope: 'allocation'; project_id: number; engineer_id: number }   // one person's time on one project
+  | { scope: 'project_role'; project_id: number; role: string }        // one role on one project: requirements, people, open roles ('' = no role)
+  | { scope: 'requirement' | 'role_line' | 'role' | 'leave' | 'unavailability'; id: number }
+  | { scope: 'project' | 'engineer'; id: number; deep?: boolean }
+  | { scope: 'all' };
+export interface HistoryItem { kind: string; title: string; action: 'added' | 'changed' | 'deleted' | 'note'; changes: { field: string; from: string; to: string }[]; }
+// one user action (everything it added / changed / deleted)
+export interface HistoryBatch { batch: string; at: string; user: string | null; user_name: string | null; label: string; items: HistoryItem[]; restorable: boolean; restored: boolean; }
+export interface BinEntry { batch: string; at: string; user: string | null; user_name: string | null; label: string; title: string; count: number; detail: string[]; expires_at: string; }
 // A role name in use that isn't in the managed list (name '' = allocations with no role at all).
 export interface UnlistedRole {
   name: string; allocations: number; requirements: number; lines: number; upcoming: boolean; projects: number;
@@ -69,7 +86,7 @@ export interface UnlistedRole {
 }
 // A planned role on a project's allocation grid. engineer_id null = still open (unfilled): `weeks` then holds
 // the % of one person needed per week (keyed by the Monday). Once filled, the hours live on allocations.
-export interface RoleLine { id: number; project_id: number; role: string; engineer_id: number | null; weeks: Record<string, number>; }
+export interface RoleLine { id: number; project_id: number; role: string; engineer_id: number | null; weeks: Record<string, number>; task?: string | null; }
 export interface Roster { id: number; project_id: number; cycle_weeks: number; on_days: string; anchor_date: string; }
 export interface RosterMember {
   id: number; roster_id: number; engineer_id: number; engineer_name?: string;
@@ -79,6 +96,7 @@ export interface Delay { id: number; project_id: number; from_date: string; days
 export interface Requirement {
   id: number; project_id: number; role: string | null; required_fte: number;
   start_date: string; end_date: string; note: string | null;
+  task?: string | null; // what the role will be doing ("Drawing reviews")
 }
 export interface Unavailability {
   id: number; engineer_id: number; type: string; start_date: string; end_date: string;
@@ -171,7 +189,7 @@ export const api = {
   createAllocation: (a: Partial<Allocation>) => req<Allocation>('POST', '/allocations', a),
   setAllocationWeek: (engineer_id: number, project_id: number, week_start: string, percent: number, role: string | null) =>
     req<{ ok: boolean }>('POST', '/allocations/set-week', { engineer_id, project_id, week_start, percent, role }),
-  setAllocationWeeks: (cells: { engineer_id: number; project_id: number; week_start: string; percent: number; role: string | null }[]) =>
+  setAllocationWeeks: (cells: { engineer_id: number; project_id: number; week_start: string; percent: number; role: string | null; task_name?: string | null }[]) =>
     req<{ count: number }>('POST', '/allocations/set-weeks', { cells }),
   updateAllocation: (id: number, a: Partial<Allocation>) => req<Allocation>('PATCH', `/allocations/${id}`, a),
   deleteAllocation: (id: number) => req<void>('DELETE', `/allocations/${id}`),
@@ -183,6 +201,10 @@ export const api = {
 
   roles: () => req<Role[]>('GET', '/roles'),
   createRole: (name: string) => req<Role>('POST', '/roles', { name }),
+  setRoleGroup: (id: number, role_group: string) => req<Role>('PATCH', `/roles/${id}`, { role_group }),
+  history: (s: HistoryScope) => req<HistoryBatch[]>('GET', `/history?${new URLSearchParams(Object.entries(s).map(([k, v]) => [k, v === true ? '1' : v === false ? '0' : String(v)])).toString()}`),
+  recycleBin: () => req<BinEntry[]>('GET', '/history/bin'),
+  restoreDeleted: (batch: string) => req<{ restored: number; skipped: number }>('POST', '/history/restore', { batch }),
   updateRole: (id: number, name: string) => req<{ allocations: number; requirements: number; merged: boolean }>('PATCH', `/roles/${id}`, { name }),
   mergeRole: (id: number, intoId: number) => req<{ allocations: number; requirements: number }>('POST', `/roles/${id}/merge`, { into: intoId }),
   reorderRoles: (ids: number[]) => req<Role[]>('POST', '/roles/reorder', { ids }),
@@ -197,9 +219,17 @@ export const api = {
   setRoleLineWeeks: (cells: { line_id: number; week_start: string; percent: number }[]) => req<{ count: number }>('POST', '/role-lines/set-weeks', { cells }),
   assignRoleLine: (id: number, engineer_id: number) => req<RoleLine>('POST', `/role-lines/${id}/assign`, { engineer_id }),
   /** change the role a resource is planned as on a project (their allocations there + the role line they fill) */
-  setGridRole: (project_id: number, engineer_id: number, role: string) => req<{ allocations: number }>('POST', '/role-lines/set-role', { project_id, engineer_id, role }),
+  // `from` (a role name, '' = no role): only the person's time currently tagged that way is re-tagged
+  setGridRole: (project_id: number, engineer_id: number, role: string, from?: string) => req<{ allocations: number }>('POST', '/role-lines/set-role', { project_id, engineer_id, role, from }),
+  setRoleLineRole: (id: number, role: string) => req<RoleLine>('PATCH', `/role-lines/${id}`, { role }),
+  setRoleLineTask: (id: number, task: string | null) => req<RoleLine>('PATCH', `/role-lines/${id}`, { task }),
+  // the task a resource is doing on a project: written onto their current and upcoming time there
+  // `only` narrows it to their time in one role / on one task ('' = no task), past time included
+  setGridTask: (project_id: number, engineer_id: number, task: string | null, only?: { role?: string; from_task?: string }) =>
+    req<{ allocations: number }>('POST', '/role-lines/set-task', { project_id, engineer_id, task, ...only }),
   /** take a resource off a project but keep the role open, with their hours left on it */
-  releaseToRoleLine: (project_id: number, engineer_id: number, role: string | null) => req<RoleLine>('POST', '/role-lines/release', { project_id, engineer_id, role }),
+  // `only_role` (a role name, '' = no role): release just the person's time in that role
+  releaseToRoleLine: (project_id: number, engineer_id: number, role: string | null, only_role?: string) => req<RoleLine>('POST', '/role-lines/release', { project_id, engineer_id, role, only_role }),
 
   requirements: (projectId?: number) => req<Requirement[]>('GET', `/requirements${projectId ? `?project_id=${projectId}` : ''}`),
   createRequirement: (r: Partial<Requirement>) => req<Requirement>('POST', '/requirements', r),

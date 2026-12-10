@@ -267,7 +267,7 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .pg-yr { display: block; font-size: 8px; line-height: 1; color: #aab3c0; }
 .pg-row { position: relative; height: 24px; border-bottom: 1px solid #f0f3f7; }
 .pg-row:hover { background: #f8fafc; }
-.pg-side { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 2px; width: 200px; min-width: 200px; height: 100%; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; background: #fff; box-shadow: 1px 0 0 #c6d0db; }
+.pg-side { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: 2px; width: var(--po-side, 200px); min-width: var(--po-side, 200px); box-sizing: border-box; height: 100%; padding: 0 8px; font-size: 12px; white-space: nowrap; overflow: hidden; background: #fff; box-shadow: 1px 0 0 #c6d0db; }
 .pg-hside { background: #f4f7fb; font-weight: 600; color: #556; z-index: 4; }
 .pg-side b { margin-right: 4px; }
 .pg-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -281,7 +281,7 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .pg-labelbox { position: absolute; top: 3px; height: 18px; display: flex; align-items: center; overflow: clip; pointer-events: none; z-index: 1; }
 .pg-bar.pg-pbar { display: block; padding: 0; overflow: clip; }
 .pg-ptrack { height: 100%; display: flex; align-items: center; }
-.pg-plabel { position: sticky; left: 200px; white-space: nowrap; color: #fff; font-size: 11px; line-height: 18px; padding: 0 7px; text-shadow: 0 1px 1px rgba(0,0,0,.35); }
+.pg-plabel { position: sticky; left: var(--po-side, 200px); white-space: nowrap; color: #fff; font-size: 11px; line-height: 18px; padding: 0 7px; text-shadow: 0 1px 1px rgba(0,0,0,.35); }
 .pg-plabel.dark { color: #1f2733; text-shadow: none; }
 .pg-plabel b { font-weight: 700; }
 .pg-row.pg-clickable { cursor: pointer; }
@@ -323,10 +323,10 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .alloc-grid th, .alloc-grid td { border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .alloc-grid thead th { position: sticky; top: 0; z-index: 3; background: #1f3a5f; color: #fff; font-weight: 600; padding: 6px 4px; white-space: nowrap; }
 .alloc-grid th.ag-wk { writing-mode: vertical-rl; transform: rotate(180deg); height: 78px; text-align: left; padding: 6px 2px; font-weight: 500; }
-.alloc-grid .ag-name { position: sticky; left: 0; z-index: 2; background: #eaf4e9; width: 170px; min-width: 170px; max-width: 170px; font-weight: 600; padding: 4px 8px; }
-.alloc-grid .ag-role { position: sticky; left: 170px; z-index: 2; background: #f3f8f2; width: 150px; min-width: 150px; padding: 4px 8px; color: var(--muted); }
+.alloc-grid .ag-name { position: sticky; left: 0; z-index: 2; background: #eaf4e9; width: var(--ag-name-w, 170px); min-width: var(--ag-name-w, 170px); max-width: var(--ag-name-w, 170px); box-sizing: border-box; font-weight: 600; padding: 4px 8px; }
+.alloc-grid .ag-role { position: sticky; left: var(--ag-name-w, 170px); z-index: 2; background: #f3f8f2; width: var(--ag-role-w, 150px); min-width: var(--ag-role-w, 150px); max-width: var(--ag-role-w, 150px); box-sizing: border-box; padding: 4px 8px; color: var(--muted); }
 .alloc-grid thead .ag-name, .alloc-grid thead .ag-role { background: #1f3a5f; z-index: 4; }
-.alloc-grid thead .ag-role { left: 170px; }
+.alloc-grid thead .ag-role { left: var(--ag-name-w, 170px); }
 .alloc-grid .ag-name .ext { margin-left: 4px; font-size: 8px; }
 .alloc-grid .ag-cell { padding: 0; text-align: center; width: 46px; position: relative; cursor: cell; user-select: none; }
 .alloc-grid .ag-cell.on { background: #eaf1f8; }
@@ -417,7 +417,7 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .rqb-head, .rqb-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--line); }
 .rqb-row:last-child { border-bottom: 0; }
 .rqb-head { background: #f6f8fa; position: sticky; top: 0; z-index: 3; }
-.rqb-side { width: 300px; min-width: 300px; flex: none; box-sizing: border-box; padding: 6px 10px; border-right: 1px solid var(--line-strong);
+.rqb-side { width: var(--side-w, 300px); min-width: var(--side-w, 300px); flex: none; box-sizing: border-box; padding: 6px 10px; border-right: 1px solid var(--line-strong);
   position: sticky; left: 0; background: #fff; z-index: 1; display: flex; flex-direction: column; gap: 3px; justify-content: center; }
 .rqb-head .rqb-side { background: #f6f8fa; font-size: 11px; font-weight: 600; color: var(--muted); justify-content: flex-end; }
 .rqb-title { font-size: 12px; }
@@ -666,7 +666,8 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 .rqb-planned .rqb-side { background: #fafbfc; }
 .rqb-planrole { font-size: 12px; padding: 3px 2px; }
 .rqb-gridtag { margin-left: auto; font-size: 9px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ofi-blue); background: #e7eef6; border-radius: 3px; padding: 1px 5px; white-space: nowrap; }
-.rqb-planbar { cursor: default; opacity: .92; }
+.rqb-planbar { cursor: pointer; opacity: .92; }
+.rqb-planbar:hover { opacity: 1; box-shadow: 0 0 0 2px rgba(0,85,135,.25); }
 .rqb-planbar.open { background: #fdebc8; color: #6b4500; border: 1px dashed #d8a657; box-shadow: none; }
 
 /* role clean-up tool (names in use that aren't in the role list) */
@@ -692,6 +693,154 @@ label.check { display: inline-flex; align-items: center; gap: 6px; color: var(--
 
 /* Pipeline Overview: a project with nothing current or upcoming — a row with a note instead of a bar */
 .pg-idlebox { position: absolute; top: 3px; height: 18px; display: flex; align-items: center; overflow: clip; pointer-events: none; z-index: 1; }
-.pg-idle { position: sticky; left: 208px; white-space: nowrap; font-size: 10.5px; line-height: 16px; padding: 0 7px; color: #8a5a00; background: #fff6e0; border: 1px dashed #e0a52b; border-radius: 9px; pointer-events: auto; }
+.pg-idle { position: sticky; left: calc(var(--po-side, 200px) + 8px); white-space: nowrap; font-size: 10.5px; line-height: 16px; padding: 0 7px; color: #8a5a00; background: #fff6e0; border: 1px dashed #e0a52b; border-radius: 9px; pointer-events: auto; }
 .pg-side.pg-idleside .pg-name { color: #6b7684; }
 .po-idlecount { color: #8a5a00; font-weight: 600; }
+
+/* Project demand: the grid items behind a "from allocation grid" row — role + assignment editable in place */
+.rqb-item { display: flex; align-items: center; gap: 5px; margin-top: 3px; }
+.rqb-itemname { flex: 1; min-width: 0; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rqb-itemname.open { color: #8a5a00; font-weight: 600; }
+.rqb-itemrole { width: 150px; flex: none; font-size: 11px; padding: 3px 4px; }
+.rqb-item .rqb-del { margin-left: 0; }
+.rqb-openitem { margin-top: 2px; padding-top: 3px; border-top: 1px dashed var(--line); }
+.rqb-planned .rqb-side { justify-content: flex-start; }
+/* Allocation grid: role dropdown on open role lines, and the "also in another role" marker on a person */
+.alloc-grid .ag-rolerow .ag-rolesel { width: calc(100% - 24px); font-weight: 600; color: #8a5a00; }
+.alloc-grid td.ag-role:has(.ag-alsorole) .ag-rolesel { width: calc(100% - 28px); }
+.alloc-grid .ag-alsorole { display: inline-block; margin-left: 3px; font-size: 9px; font-weight: 700; color: var(--ofi-blue); background: #e7eef6; border-radius: 3px; padding: 1px 4px; cursor: help; }
+
+/* Project demand: chooser when a clicked bar stands for several items */
+.pick-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.pick-row { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: baseline; text-align: left; padding: 8px 10px; border: 0; border-bottom: 1px solid var(--line); background: #fff; cursor: pointer; font: inherit; font-size: 12px; }
+.pick-row:last-child { border-bottom: 0; }
+.pick-row:hover { background: #f1f5fa; }
+.pick-row .muted { grid-column: 1 / -1; font-size: 11px; }
+.pick-open { color: #8a5a00; }
+
+/* Project demand: compact one-line rows on the Required resources board (details live in the click-to-edit dialogs) */
+.rqb-compact .rqb-side.rqb-cside { flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; padding: 2px 10px; cursor: pointer; }
+.rqb-compact .rqb-side.rqb-cside:hover { background: #f1f5fa; }
+.rqb-crole { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rqb-crole i { font-weight: 400; color: var(--muted); }
+.rqb-cfte { flex: none; font-size: 11px; color: var(--muted); white-space: nowrap; }
+.rqb-cside .staff-gap { margin-top: 0; align-self: center; flex: none; font-size: 10.5px; padding: 0 7px; white-space: nowrap; }
+.rqb-cside .rqb-gridtag { margin-left: 0; flex: none; }
+.rqb-addrow .rqb-side.rqb-addlabel { flex-direction: row; align-items: center; justify-content: flex-start; gap: 8px !important; padding: 2px 10px; white-space: nowrap; overflow: hidden; }
+.rqb-chipbtn { cursor: pointer; font: inherit; font-size: 11px; }
+.rqb-chipbtn:hover { border-color: var(--ofi-blue); background: #e7eef6; }
+.modal .rqb-pick input { width: 64px; }
+.modal .field label .staff-gap { display: inline-block; margin-top: 0; }
+.modal .row2 > .field { min-width: 0; }
+.modal .row2 > .field > select, .modal .row2 > .field > input { width: 100%; min-width: 0; box-sizing: border-box; }
+
+/* Pipeline Overview: demand totalled by resource group (Engineering / Project), roles folded underneath */
+.po-table tr.po-grouprow td { background: #e8f0f8; font-weight: 700; color: #17324a; border-top: 1px solid #c6d0db; }
+.po-table tr.po-grouprow .po-rowlabel { background: #e8f0f8; box-shadow: inset 3px 0 0 var(--ofi-blue), 1px 0 0 #c6d0db; }
+.po-table tr.po-grouprow .po-collapse { color: #17324a; font-weight: 700; }
+.po-table tr.po-grouprow .po-collapse:disabled { cursor: default; opacity: .75; }
+.po-table tr.po-grouprole .po-rowlabel { padding-left: 22px; }
+
+/* ---- change history: the shared History button, its list, and the recycle bin ---- */
+.hx-btn { white-space: nowrap; }
+.hx-btn .hx-ico { font-size: 12px; }
+.hx-btn.compact { border-color: transparent; background: transparent; padding: 3px 5px; opacity: .55; }
+.hx-btn.compact:hover { opacity: 1; background: #eef2f6; }
+.modal.hx-modal { width: 680px; }
+.modal.hx-modal .body { max-height: 66vh; overflow: auto; }
+.hx-deep { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.hx-deep input { margin: 0; }
+.hx-list { display: flex; flex-direction: column; gap: 8px; }
+.hx-batch { border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; background: #fff; }
+.hx-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; margin-bottom: 3px; }
+.hx-head b { white-space: nowrap; }
+.hx-label { color: var(--ink); flex: 1; min-width: 0; }
+.hx-when { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.hx-restore { padding: 1px 8px; font-size: 11px; }
+.hx-tag { font-size: 9px; font-weight: 700; text-transform: uppercase; color: #1d7a45; background: #d9f0e1; border-radius: 3px; padding: 1px 5px; }
+.hx-item { display: grid; grid-template-columns: 58px 1fr; gap: 1px 8px; font-size: 12px; padding: 2px 0; border-top: 1px dashed #eef1f5; }
+.hx-act { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); padding-top: 2px; }
+.hx-item.added .hx-act { color: #1d7a45; }
+.hx-item.deleted .hx-act { color: var(--over); }
+.hx-item.deleted .hx-what { text-decoration: line-through; text-decoration-color: rgba(200,50,50,.45); }
+.hx-kind { font-weight: 600; }
+.hx-changes { grid-column: 2; font-size: 11.5px; color: #3a4553; display: flex; flex-direction: column; gap: 1px; }
+.hx-field { color: var(--muted); }
+.hx-from { color: #8a94a2; text-decoration: line-through; }
+.hx-arrow { color: #8a94a2; }
+.hx-to { font-weight: 600; }
+.hx-err { color: var(--over); background: var(--over-soft); border-radius: 6px; padding: 6px 9px; font-size: 12px; }
+.hx-binrow .hx-binmeta { display: block; font-size: 11px; }
+
+/* the task a role is doing: beside the role in Project demand, and its own frozen column on the Allocation grid */
+.rqb-ctask { font-weight: 400; color: var(--muted); }
+.alloc-grid .ag-task { position: sticky; left: calc(var(--ag-name-w, 170px) + var(--ag-role-w, 150px)); z-index: 2; background: #f3f8f2; width: var(--ag-task-w, 150px); min-width: var(--ag-task-w, 150px); max-width: var(--ag-task-w, 150px); box-sizing: border-box; padding: 2px 4px; box-shadow: 1px 0 0 #c6d0db; }
+.alloc-grid thead .ag-task { background: #1f3a5f; z-index: 4; padding: 4px 8px; }
+.alloc-grid .ag-rolerow .ag-task { background: #fffaf0; }
+.alloc-grid .ag-needrow .ag-task { background: #eef4fb; }
+.alloc-grid .ag-taskin { width: 100%; box-sizing: border-box; font-size: 12px; color: var(--ink); background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 2px 4px; text-overflow: ellipsis; }
+.alloc-grid .ag-taskin::placeholder { color: #b3bac4; }
+.alloc-grid .ag-taskin:hover, .alloc-grid .ag-taskin:focus { border-color: var(--line-strong); background: #fff; outline: none; }
+.alloc-grid .ag-tasktxt { display: block; padding: 0 4px; font-size: 12px; color: #1c4f86; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* drag handle on the right edge of a resizable column header (Allocation grid's frozen columns, Project demand's label column) */
+.col-resize { position: absolute; top: 0; right: 0; bottom: 0; width: 9px; cursor: col-resize; z-index: 6; touch-action: none; }
+.col-resize::after { content: ''; position: absolute; top: 4px; bottom: 4px; right: 2px; width: 2px; border-radius: 1px; background: rgba(255,255,255,.4); }
+.rqb-head .col-resize::after { background: #b9c2cd; }
+.col-resize:hover::after, .col-resize:active::after { background: var(--ofi-gold); width: 3px; }
+.pg-hside .col-resize::after, .po-corner .col-resize::after { background: #b9c2cd; }
+.pg-hside .col-resize:hover::after, .po-corner .col-resize:hover::after { background: var(--ofi-gold); }
+
+/* Pipeline Overview: a project's demand that comes from the allocation grid, listed under it like its requirements */
+.pg-gridtag { font-size: 8px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--ofi-blue); background: #e7eef6; border-radius: 3px; padding: 0 4px; vertical-align: 1px; }
+.pg-unfilled { color: #8a5a00; }
+.pg-subbar.pg-openbar { background: #fdebc8; color: #6b4500; border: 1px dashed #d8a657; box-shadow: none; opacity: 1; }
+.pg-subbar.pg-openbar .pg-bar-label { color: #6b4500; text-shadow: none; }
+
+/* bulk upload of requirements: the usable roles, and mapping pasted role names that aren't in the list */
+.bulk-roles { font-size: 12px; margin: 2px 0 4px; }
+.bulk-roles summary { cursor: pointer; color: var(--ofi-blue); }
+.bulk-roles .muted { padding: 4px 0 2px; line-height: 1.5; }
+.bulk-unknown { background: var(--over-soft); border-radius: 8px; padding: 8px 10px; font-size: 12px; margin-top: 6px; display: flex; flex-direction: column; gap: 5px; }
+.bulk-map { display: flex; align-items: center; gap: 8px; }
+.bulk-map > span:first-child { min-width: 180px; font-weight: 600; }
+.bulk-map select { flex: 1; max-width: 300px; font-size: 12px; padding: 3px 6px; }
+
+/* Pipeline Overview: "Group by" headings in the project list */
+.pg-row.pg-grouphead { background: #e8f0f8; cursor: pointer; border-top: 1px solid #c6d0db; }
+.pg-row.pg-grouphead:hover { background: #dfe9f4; }
+.pg-row.pg-grouphead .pg-side { background: #e8f0f8; box-shadow: inset 3px 0 0 var(--ofi-blue), 1px 0 0 #c6d0db; color: #17324a; }
+.pg-gcount { flex: none; margin-left: 4px; font-size: 10px; font-weight: 600; color: var(--muted); background: #fff; border-radius: 8px; padding: 0 6px; }
+.pg-groupspan { position: absolute; top: 10px; height: 4px; border-radius: 2px; background: #9db4cc; pointer-events: none; }
+
+/* the app's own confirm / prompt dialog (replaces the browser's pop-ups); sits above any other open dialog */
+.modal-bg.dlg-bg { z-index: 400; }
+.modal.dlg { width: 430px; }
+.modal.dlg .body { gap: 8px; }
+.dlg-head { font-size: 14px; font-weight: 600; color: var(--ink); white-space: pre-line; }
+.dlg-text { font-size: 12.5px; color: #3a4553; white-space: pre-line; line-height: 1.45; }
+.modal.dlg input { margin-top: 2px; }
+
+/* rows dragged into a manual order (Allocation grid, Project demand's Required resources) */
+.row-grip { flex: none; display: inline-block; width: 12px; margin-right: 3px; cursor: grab; color: #a8b2be; font-size: 11px; line-height: 1; letter-spacing: -2px; user-select: none; vertical-align: middle; }
+.row-grip:hover { color: var(--ofi-blue); }
+.row-grip:active { cursor: grabbing; }
+.row-dragging { opacity: .45; }
+.rqb-row.row-drop-before { box-shadow: inset 0 2px 0 var(--ofi-gold); }
+.rqb-row.row-drop-after { box-shadow: inset 0 -2px 0 var(--ofi-gold); }
+.alloc-grid tr.row-drop-before > td { border-top: 2px solid var(--ofi-gold); }
+.alloc-grid tr.row-drop-after > td { border-bottom: 2px solid var(--ofi-gold); }
+.alloc-grid .ag-name:has(.row-grip) .ag-nametxt { max-width: calc(100% - 32px); }
+.alloc-grid .ag-name:has(.row-grip) .ag-assign { width: calc(100% - 16px); }
+.reqs-head .po-sort, .grid-controls .po-sort { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.reqs-head .po-sort select, .grid-controls .po-sort select { min-width: 0; font-size: 12px; padding: 4px 6px; }
+
+/* a grid bar that is only the part beyond a requirement shown above it */
+.rqb-planbar.beyond { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.22) 0 6px, transparent 6px 12px); }
+
+/* Project demand: one merged line per role + task; its bars are the demand, shaded by how much is assigned */
+.rqb-seg { cursor: pointer; }
+.rqb-seg:hover { box-shadow: 0 0 0 2px rgba(0,85,135,.25); }
+.rqb-seg.under { border: 1px dashed rgba(80,90,104,.7); box-shadow: none; }
+.rqb-seg.part, .rqb-partsw { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.3) 0 6px, transparent 6px 12px); }
+.pg-subbar.pg-partbar { background-image: repeating-linear-gradient(135deg, rgba(255,255,255,.3) 0 6px, transparent 6px 12px); }

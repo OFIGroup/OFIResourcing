@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Allocation, compareProjects, Engineer, Project, Role } from '../lib/api';
+import { HistoryButton } from './History';
 
 interface Props {
   value: Partial<Allocation>;
@@ -128,6 +129,9 @@ export function AllocationModal({ value, engineers, projects, roles, canEdit, on
           <span className="hint">Tip: drag a bar to move it, drag the edges to resize, or drag onto another resource to reassign.</span>
         </div>
         <div className="foot">
+          {value.id && value.project_id && value.engineer_id && (
+            <HistoryButton show={canEdit} scope={{ scope: 'allocation', project_id: value.project_id, engineer_id: value.engineer_id }} title="this person's time on the project" />
+          )}
           {a.id && canEdit && <button className="btn left" style={{ color: 'var(--over)' }} onClick={() => onDelete(a.id!)}>Delete</button>}
           <button className="btn" onClick={onClose}>{canEdit ? 'Cancel' : 'Close'}</button>
           {canEdit && (

@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Allocation, api, compareProjects, Engineer, Leave, Project, projectWeights, Requirement, Role, RoleLine, Unavailability } from '../lib/api';
 import { addDays, diffDays, eachDay, fmtFull, fmtMonth, isoWeekday, isWeekend, parseISO, parseWorkDays, todayISO } from '../lib/dates';
-import { buildAvailability, computeProjectDemand, NO_ROLE } from '../lib/resource';
-import { buildProjectPlan, runsOf } from '../lib/plan';
+import { buildAvailability, computeProjectDemand, lineKeyOf, NO_ROLE } from '../lib/resource';
+import { buildProjectLines, runsWithTotal } from '../lib/plan';
 import { BulkRequirementsModal } from './BulkRequirementsModal';
 import { ShiftDelayModal } from './ShiftDelayModal';
 import { AllocationModal } from './AllocationModal';
+import { OpenRoleModal, OpenRoleSave, PickItemModal, RequirementModal } from './DemandModals';
+import { HistoryButton, useDataChanged } from './History';
+import { useColWidth } from '../lib/colwidth';
+import { loadOrder, saveOrder, saveSort, SortState, storedSort, textCompare, useRowDrag } from '../lib/roworder';
+import { confirmDialog } from './Dialogs';
 
 const ROLE_COLORS = ['#4e79a7', '#59a14f', '#f28e2b', '#9c6dab', '#76b7b2', '#edc948', '#b07aa1', '#ff9da7', '#9c755f', '#86bcb6'];
 
@@ -22,7 +27,7 @@ function shadeFor(hex: string, status: 'under' | 'met' | 'over'): string {
 }
 const WIDE_FROM = '2025-01-01';
 const WIDE_TO = '2040-12-31';
-const SIDE_W = 300; // left label column — shared by chart, requirements board & crew so dates line up
+const SIDE_W = 300; // left label column's starting width — shared by chart, requirements board & crew so dates line up; drag its edge to resize
 
 // month tick marks (x in px from `from`) for a Gantt axis
 function monthTicks(from: string, to: string, dayW: number) {
@@ -56,8 +61,14 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   const [shiftOpen, setShiftOpen] = useState(false);
   const [crewMember, setCrewMember] = useState<number | null>(null);
   const [editAlloc, setEditAlloc] = useState<Allocation | null>(null);
+  // dialogs opened by clicking a bar on the Required resources board
+  const [editReq, setEditReq] = useState<Requirement | null>(null);
+  const [editLine, setEditLine] = useState<RoleLine | null>(null);
+  const [pickItems, setPickItems] = useState<{ title: string; requirements: Requirement[]; allocations: Allocation[]; lines: RoleLine[] } | null>(null);
   const [zoom, setZoom] = useState<Zoom>('fitData');
   const pageRef = useRef<HTMLDivElement>(null);
+  // the left label column can be dragged wider (to read long roles / tasks in full) or narrower
+  const [sideW, dragSide, resetSide] = useColWidth('ofi_demand_side_w', SIDE_W, 180, 760);
   const [containerW, setContainerW] = useState(1100);
   useEffect(() => {
     const el = pageRef.current; if (!el) return;
@@ -73,6 +84,15 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   const [leave, setLeave] = useState<Leave[]>([]);
   const [unavail, setUnavail] = useState<Unavailability[]>([]);
   const [bulkOpen, setBulkOpen] = useState(false);
+  // order of the Required resources rows: "Sort by", or the manual order they were dragged into (kept with the project)
+  const [boardSort, setBoardSortState] = useState(() => storedSort<BoardSort>('ofi_demand_sort', BOARD_SORTS, 'role'));
+  const setBoardSort = (s: SortState<BoardSort>) => { setBoardSortState(s); saveSort('ofi_demand_sort', s); };
+  const [boardOrder, setBoardOrder] = useState<string[]>([]);
+  useEffect(() => { setBoardOrder(loadOrder('demand', projects.find((p) => p.id === projectId))); }, [projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const reorderBoard = (keys: string[]) => {
+    setBoardOrder(keys); setBoardSort({ mode: 'manual', desc: false });
+    if (projectId) saveOrder('demand', projectId, keys).catch((e) => flash((e as Error).message, true));
+  };
   const [roleFilter, setRoleFilter] = useState<string>('all'); // 'all' or a role name to focus on
   useEffect(() => setRoleFilter('all'), [projectId]); // reset when switching project
   const focusRole = roleFilter === 'all' ? null : roleFilter;
@@ -96,6 +116,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     });
   };
   useEffect(loadAll, [projectId]);
+  useDataChanged(loadAll); // something was restored from the recycle bin
 
   const allocations = useMemo(
     () => allAllocations.filter((x) => x.project_id === projectId && x.start_date && x.end_date),
@@ -133,7 +154,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     const from = addDays(dMin, zoom === 'fitData' ? -2 : -14);
     const to = addDays(dMax, zoom === 'fitData' ? 6 : 60);
     const totalDays = diffDays(from, to) + 1;
-    const avail = Math.max(320, containerW - SIDE_W - 52); // leave room for borders/padding so fit modes don't scroll
+    const avail = Math.max(320, containerW - sideW - 52); // leave room for borders/padding so fit modes don't scroll
     const DAY_W = Math.max(0.6, zoom === 'day' || zoom === 'week' || zoom === 'month' ? FIXED_DAY_W[zoom] : avail / totalDays);
     const W = totalDays * DAY_W;
     return {
@@ -142,7 +163,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
       barW: (s: string, e: string) => Math.max(6, (diffDays(s, e) + 1) * DAY_W),
       ticks: monthTicks(from, to, DAY_W),
     };
-  }, [allocations, requirements, lineDates, zoom, containerW]);
+  }, [allocations, requirements, lineDates, zoom, containerW, sideW]);
 
   const days = useMemo(() => eachDay(axis.from, axis.to).filter((d) => !isWeekend(d)), [axis]);
 
@@ -152,22 +173,29 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     [days, allocations, requirements, avail, openLines, focusRole]
   );
 
-  // What the allocation grid holds BEYOND the requirements entered here: people assigned and open role hours
-  // that no requirement accounts for. Listed under "Required resources" so the grid's plan shows up as demand.
-  const gridPlanned = useMemo(() => {
-    const plans = buildProjectPlan(days, requirements, allocations, openLines);
-    const order = new Map(roles.map((r, i) => [r.name, i]));
+  // The Required resources board: one row per LINE — a role doing a task — whether it was entered here as a
+  // requirement, planned on the allocation grid, or both. Its bars are what the line needs over time (the larger
+  // of the requirement and what the grid holds), shaded by how much of that has someone assigned. People count
+  // at the % they are allocated, the same figure the allocation grid shows.
+  const boardRows = useMemo<BoardRow[]>(() => {
     const engName = new Map(engineers.map((e) => [e.id, e.name]));
-    const out: { role: string; assigned: { start: string; end: string; fte: number }[]; open: { start: string; end: string; fte: number }[]; people: string[] }[] = [];
-    for (const [role, p] of plans) {
-      if (focusRole && role !== focusRole) continue;
-      const assigned = runsOf(days, p.extraAlloc), open = runsOf(days, p.extraOpen);
-      if (!assigned.length && !open.length) continue;
-      const people = [...new Set(allocations.filter((a) => (a.role || NO_ROLE) === role).map((a) => engName.get(a.engineer_id) || '—'))].sort((a, b) => a.localeCompare(b));
-      out.push({ role, assigned, open, people: assigned.length ? people : [] });
+    const out: BoardRow[] = [];
+    for (const l of buildProjectLines(days, requirements, allocations, openLines).values()) {
+      if (focusRole && l.role !== focusRole) continue;
+      const segs = runsWithTotal(days, l.demand, l.alloc).map((s) => ({
+        start: s.start, end: s.end, fte: s.fte, assigned: Math.min(s.fte, s.total),
+        names: [...new Set(l.allocs.filter((a) => a.start_date! <= s.end && a.end_date! >= s.start).map((a) => engName.get(a.engineer_id) || '—'))].sort().join(', '),
+      }));
+      if (!segs.length && !l.reqs.length) continue;
+      const dates = [...segs.flatMap((s) => [s.start, s.end]), ...l.reqs.flatMap((r) => [r.start_date, r.end_date])].sort();
+      out.push({
+        key: l.key, role: l.role, task: l.task, segs, reqs: l.reqs, allocs: l.allocs, lines: l.lines,
+        peak: Math.max(0, ...segs.map((s) => s.fte)), short: Math.max(0, ...segs.map((s) => Math.round((s.fte - s.assigned) * 100) / 100)),
+        start: dates[0] ?? '', end: dates[dates.length - 1] ?? '',
+      });
     }
-    return out.sort((a, b) => (order.get(a.role) ?? 999) - (order.get(b.role) ?? 999) || a.role.localeCompare(b.role));
-  }, [days, requirements, allocations, openLines, roles, engineers, focusRole]);
+    return out;
+  }, [days, requirements, allocations, openLines, engineers, focusRole]);
 
   // roles present in this project (requirements or allocations), in precedence order — for the focus dropdown
   const projectRoles = useMemo(() => {
@@ -178,11 +206,6 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     const order = new Map(roles.map((r, i) => [r.name, i]));
     return [...set].sort((a, b) => (order.get(a) ?? 999) - (order.get(b) ?? 999) || a.localeCompare(b));
   }, [requirements, allocations, openLines, roles]);
-
-  const visibleReqs = useMemo(
-    () => (focusRole ? requirements.filter((r) => (r.role || NO_ROLE) === focusRole) : requirements),
-    [requirements, focusRole]
-  );
 
   const roleColor = (role: string) => {
     if (role === NO_ROLE) return '#b3bac4';
@@ -226,27 +249,17 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     }).sort((a, b) => (a.match === b.match ? a.e.name.localeCompare(b.e.name) : a.match ? -1 : 1));
   }
 
-  // current effective allocated FTE for a requirement's role over its window (average)
-  function allocatedForReq(r: Requirement) {
-    const role = r.role || NO_ROLE;
-    const wdays = eachDay(r.start_date, r.end_date).filter((d) => !isWeekend(d));
-    if (!wdays.length) return 0;
-    let sum = 0;
-    for (const d of wdays) { const dd = demand.days.find((x) => x.date === d); sum += dd ? (dd.alloc[role] || 0) : 0; }
-    return sum / wdays.length;
-  }
-
-  // who fills a requirement: resources allocated to this project + role over the window, with their
-  // average effective FTE contribution (sums to allocatedForReq).
+  // who fills a requirement: the people on the same line (role + task) over its dates, each at the % they are
+  // allocated, averaged over the requirement's working days
+  const sameLine = (a: Allocation, r: Requirement) => lineKeyOf(a.role, a.task_name) === lineKeyOf(r.role, r.task);
   function assigneesForReq(r: Requirement) {
-    const role = r.role || NO_ROLE;
     const wdays = eachDay(r.start_date, r.end_date).filter((d) => !isWeekend(d));
     if (!wdays.length) return [];
     const byEng = new Map<number, number>();
     for (const a of allocations) {
-      if ((a.role || NO_ROLE) !== role || !a.start_date || !a.end_date) continue;
+      if (!sameLine(a, r) || !a.start_date || !a.end_date) continue;
       let sum = 0;
-      for (const d of wdays) if (a.start_date <= d && a.end_date >= d) sum += (a.percent / 100) * avail(a.engineer_id, d);
+      for (const d of wdays) if (a.start_date <= d && a.end_date >= d) sum += a.percent / 100;
       if (sum > 0) byEng.set(a.engineer_id, (byEng.get(a.engineer_id) || 0) + sum);
     }
     return [...byEng.entries()]
@@ -254,6 +267,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
       .filter((x) => x.fte > 0.005)
       .sort((a, b) => b.fte - a.fte);
   }
+  const allocatedForReq = (r: Requirement) => assigneesForReq(r).reduce((sum, a) => sum + a.fte, 0);
 
   async function saveAlloc(a: Partial<Allocation>) {
     try {
@@ -269,7 +283,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   async function assign(r: Requirement, engId: number, pct: number) {
     try {
       await api.createAllocation({
-        engineer_id: engId, project_id: projectId!, role: r.role || undefined, task_name: r.role || undefined,
+        engineer_id: engId, project_id: projectId!, role: r.role || undefined, task_name: r.task || r.role || undefined,
         percent: pct, start_date: r.start_date, end_date: r.end_date,
       });
       const a = await api.allocations(WIDE_FROM, WIDE_TO); setAllAllocations(a);
@@ -277,13 +291,122 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
     } catch (e) { flash((e as Error).message, true); }
   }
 
-  async function bulkAddRequirements(rows: { role: string; fte: string; start: string; end: string }[]) {
+  // ---- editing what the allocation grid holds, from the "from allocation grid" rows ----
+  const gridChanged = (msg: string) => { loadAll(); onProjectChanged?.(); flash(msg); };
+  // resources free over an open role line's weeks (same list a requirement row offers)
+  const availableForLine = (l: RoleLine) => {
+    const wks = Object.entries(l.weeks).filter(([, v]) => v > 0).map(([wk]) => wk).sort();
+    const start = wks[0] ?? todayISO();
+    return availableFor({ role: l.role, start_date: start, end_date: addDays(wks[wks.length - 1] ?? start, 4) } as Requirement);
+  };
+  // A line that is on the allocation grid with no requirement entered for it is still a requirement to the user:
+  // it opens the same dialog, filled in from the grid (id 0 = not saved as a requirement yet — see saveGridReq).
+  const gridReq = (row: BoardRow, fte: number, start: string, end: string): Requirement =>
+    ({ id: 0, project_id: projectId!, role: row.role === NO_ROLE ? null : row.role, required_fte: fte, start_date: start, end_date: end, note: null, task: row.task || null });
+  // who is behind a grid-only requirement, with the % they are allocated (as the grid shows it)
+  function gridAssignees(r: Requirement) {
+    const pct = new Map<number, number>();
+    for (const a of allocations) if (sameLine(a, r) && a.start_date! <= r.end_date && a.end_date! >= r.start_date) pct.set(a.engineer_id, Math.max(pct.get(a.engineer_id) || 0, a.percent));
+    return [...pct].map(([id, p]) => ({ id, name: engineers.find((e) => e.id === id)?.name || '—', fte: p / 100 })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+  const rowLabel = (row: BoardRow) => `${row.role === NO_ROLE ? 'Any role' : row.role}${row.task ? ` · ${row.task}` : ''}`;
+  // A line (or one of its bars) was clicked: open what it is made of. One requirement → that requirement; several
+  // → a list to pick from; none (it is on the grid only) → the same requirement dialog filled in from the grid,
+  // or the open role when nobody is assigned.
+  function openRow(row: BoardRow, seg?: { start: string; end: string; fte: number }) {
+    const over = (s: string, e: string) => !seg || (s <= seg.end && e >= seg.start);
+    const reqs = row.reqs.filter((r) => over(r.start_date, r.end_date));
+    const allocs = row.allocs.filter((a) => over(a.start_date!, a.end_date!));
+    const lines = row.lines.filter((l) => Object.entries(l.weeks).some(([wk, v]) => v > 0 && over(wk, addDays(wk, 4))));
+    if (reqs.length === 1) { setEditReq(reqs[0]); return; }
+    if (reqs.length > 1) { setPickItems({ title: rowLabel(row), requirements: reqs, allocations: allocs, lines }); return; }
+    if (allocs.length) { setEditReq(gridReq(row, seg?.fte ?? row.peak, seg?.start ?? row.start, seg?.end ?? row.end)); return; }
+    if (lines.length === 1) setEditLine(lines[0]);
+    else if (lines.length) setPickItems({ title: `${rowLabel(row)} — unfilled`, requirements: [], allocations: [], lines });
+  }
+  // a line's role / task was changed in its dialog: the people and open roles on it move with it
+  async function retagLine(allocs: Allocation[], lines: RoleLine[], oldRole: string, oldTask: string, newRole: string, newTask: string) {
+    const roleChanged = !!newRole && newRole !== oldRole, taskChanged = newTask !== oldTask;
+    if (!roleChanged && !taskChanged) return;
+    for (const id of new Set(allocs.map((a) => a.engineer_id))) {
+      if (taskChanged) await api.setGridTask(projectId!, id, newTask || null, { role: oldRole, from_task: oldTask });
+      if (roleChanged) await api.setGridRole(projectId!, id, newRole, oldRole);
+    }
+    for (const l of lines) {
+      if (taskChanged) await api.setRoleLineTask(l.id, newTask || null);
+      if (roleChanged) await api.setRoleLineRole(l.id, newRole);
+    }
+  }
+  // Save a requirement. When it is the only requirement on its line and its role or task changed, the line is
+  // being renamed — so the people and open roles on it are renamed with it and stay assigned.
+  async function saveRequirement(orig: Requirement, patch: Partial<Requirement>) {
+    const row = boardRows.find((r) => r.reqs.some((q) => q.id === orig.id));
+    try {
+      if (row && row.reqs.length === 1) await retagLine(row.allocs, row.lines, orig.role || '', orig.task || '', patch.role || '', patch.task || '');
+      await api.updateRequirement(orig.id, patch);
+      setEditReq(null);
+      gridChanged('Requirement saved');
+    } catch (e) { flash((e as Error).message, true); loadAll(); }
+  }
+  async function saveOpenRole(line: RoleLine, s: OpenRoleSave) {
+    try {
+      if (s.role) await api.setRoleLineRole(line.id, s.role);
+      if (s.task !== undefined) await api.setRoleLineTask(line.id, s.task);
+      if (s.cells?.length) await api.setRoleLineWeeks(s.cells);
+      if (s.assignTo) await api.assignRoleLine(line.id, s.assignTo);
+      setEditLine(null);
+      gridChanged(s.assignTo ? 'Resource assigned' : 'Open role updated');
+    } catch (e) { flash((e as Error).message, true); loadAll(); }
+  }
+  async function deleteOpenRole(line: RoleLine) {
+    if (!await confirmDialog(`Delete the open "${line.role}" role?\n\nThe hours entered against it are deleted too.`)) return;
+    try { await api.deleteRoleLine(line.id); setEditLine(null); gridChanged('Open role deleted'); }
+    catch (e) { flash((e as Error).message, true); }
+  }
+  // Save from the dialog of a grid-only line: it is recorded as a real requirement. If its role or task was
+  // changed, the people (and open roles) on the line are renamed too, so they stay assigned to it.
+  async function saveGridReq(orig: Requirement, patch: Partial<Requirement>) {
+    const inWin = (s: string, e: string) => s <= orig.end_date && e >= orig.start_date;
+    try {
+      await retagLine(
+        allocations.filter((a) => sameLine(a, orig) && inWin(a.start_date!, a.end_date!)),
+        openLines.filter((l) => lineKeyOf(l.role, l.task) === lineKeyOf(orig.role, orig.task) && Object.entries(l.weeks).some(([wk, v]) => v > 0 && inWin(wk, addDays(wk, 4)))),
+        orig.role || '', orig.task || '', patch.role || '', patch.task || '');
+      await api.createRequirement({
+        project_id: projectId!, role: patch.role || undefined, required_fte: patch.required_fte ?? orig.required_fte,
+        start_date: patch.start_date ?? orig.start_date, end_date: patch.end_date ?? orig.end_date, note: patch.note ?? undefined,
+        task: patch.task ?? undefined,
+      });
+      setEditReq(null);
+      gridChanged('Requirement saved');
+    } catch (e) { flash((e as Error).message, true); loadAll(); }
+  }
+  // an assignee in the requirement dialog was clicked: that person's time in the role over the requirement's dates
+  function openAssignee(r: Requirement, engId: number) {
+    const list = allocations.filter((a) => a.engineer_id === engId && sameLine(a, r) && a.start_date! <= r.end_date && a.end_date! >= r.start_date);
+    if (!list.length) return;
+    setEditReq(null);
+    if (list.length === 1) setEditAlloc(list[0]);
+    else setPickItems({ title: `${engineers.find((e) => e.id === engId)?.name ?? 'Resource'} — ${r.role || 'Any role'}`, requirements: [], allocations: list, lines: [] });
+  }
+  // add one requirement from the board; a brand-new one (dragged on the blank strip) opens straight into its dialog
+  async function addRequirement(role: string, fte: number, start: string, end: string, thenOpen: boolean) {
+    if (!projectId) return;
+    try {
+      const created = await api.createRequirement({ project_id: projectId, role: role.trim() || undefined, required_fte: fte, start_date: start, end_date: end });
+      setRequirements(await api.requirements(projectId));
+      if (thenOpen) setEditReq(created); else flash('Requirement added');
+    } catch (e) { flash((e as Error).message, true); }
+  }
+
+  async function bulkAddRequirements(rows: { role: string; fte: string; start: string; end: string; task?: string; note?: string }[]) {
     if (!projectId) return;
     const valid = rows.filter((r) => r.start && r.end);
     if (!valid.length) return;
     try {
       await Promise.all(valid.map((r) => api.createRequirement({
         project_id: projectId, role: r.role.trim() || undefined, required_fte: Number(r.fte) || 0, start_date: r.start, end_date: r.end,
+        task: r.task?.trim() || undefined, note: r.note?.trim() || undefined,
       })));
       const rs = await api.requirements(projectId); setRequirements(rs);
       flash(`Added ${valid.length} requirement${valid.length === 1 ? '' : 's'}`);
@@ -305,7 +428,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   const dayW = axis.DAY_W;
   const chartW = axis.W;
   const chartH = 260;
-  const PAD_L = SIDE_W, PAD_B = 28, PAD_T = 10;
+  const PAD_L = sideW, PAD_B = 28, PAD_T = 10;
   const cx = (iso: string) => PAD_L + axis.x(iso);          // left edge of a day's column
   const barWidth = Math.max(1, dayW - 0.4);
   const stackRoles = focusRole ? [focusRole] : demand.roles;
@@ -329,7 +452,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   };
 
   return (
-    <div className="hist-page" ref={pageRef}>
+    <div className="hist-page" ref={pageRef} style={{ ['--side-w' as string]: `${sideW}px` } as React.CSSProperties}>
       <div className="hist-controls">
         <select value={projectId ?? ''} onChange={(e) => { const id = Number(e.target.value); setProjectId(id); onSelectProject?.(id); }}>
           {projects.slice().sort(compareProjects).map((p) => <option key={p.id} value={p.id}>{p.job_number ? p.job_number + ' · ' : ''}{p.name}</option>)}
@@ -339,6 +462,7 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
           {projectRoles.map((r) => <option key={r} value={r}>{r === NO_ROLE ? '(unspecified)' : r}</option>)}
         </select>
         {canEdit && project && <button className="btn" onClick={() => setShiftOpen(true)} title="Move the whole project, or insert a delay">⏱ Shift / delay</button>}
+        {project && <HistoryButton show={canEdit} scope={{ scope: 'project', id: project.id, deep: true }} title={`${project.job_number ? project.job_number + ' · ' : ''}${project.name}`} />}
         {project && (
           <div className="btn-group" title="Timeline zoom">
             <button className={zoom === 'day' ? 'active' : ''} onClick={() => setZoom('day')}>Day</button>
@@ -433,19 +557,28 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
           <div className="reqs-head">
             <h3>Required resources</h3>
             {canEdit && <button className="btn" onClick={() => setBulkOpen(true)}>⤒ Paste from spreadsheet</button>}
+            <label className="po-sort" title="Order of the rows — or drag a row by its ⋮⋮ handle to arrange them by hand">
+              <span>Sort by</span>
+              <select value={boardSort.mode} onChange={(e) => setBoardSort({ mode: e.target.value as BoardSort, desc: false })}>
+                {BOARD_SORTS.map((m) => <option key={m} value={m}>{BOARD_SORT_LABEL[m]}</option>)}
+              </select>
+              {boardSort.mode !== 'manual' && (
+                <button className="btn" onClick={() => setBoardSort({ mode: boardSort.mode, desc: !boardSort.desc })}
+                  title={boardSort.desc ? 'Descending — click for ascending' : 'Ascending — click for descending'}>{boardSort.desc ? '↓' : '↑'}</button>
+              )}
+            </label>
           </div>
-          <div className="hint">Whatever is on the allocation grid counts as demand: the <b>Required</b> line is the larger of the requirements below and the people + open roles on the grid, and anything the grid holds beyond the requirements is listed under them. Each row is a required role. Drag a bar to move it, drag its edges to extend/shorten, <b>Ctrl+drag to duplicate</b>, and drag the blank strip at the bottom to add a new one. Edit the role/FTE on the left; <b>×</b> deletes. Assign an available resource beside each bar.</div>
+          <div className="hint">One line per role and task — whether it was entered here or planned on the allocation grid, it is the same line. <b>Click a line or one of its bars to edit it, assign people or delete it.</b> Drag the blank strip at the bottom to add one; drag a line by its ⋮⋮ handle to reorder.</div>
           <div className="rqb-legend">Bar shade shows staffing:
-            <span><i className="sw" style={{ background: 'rgb(178,193,212)' }} />under-allocated</span>
-            <span><i className="sw" style={{ background: '#4e79a7' }} />adequately staffed</span>
-            <span><i className="sw" style={{ background: 'rgb(45,70,97)' }} />over-allocated</span>
+            <span><i className="sw" style={{ background: 'rgb(178,193,212)', border: '1px dashed rgba(80,90,104,.7)' }} />nobody assigned</span>
+            <span><i className="sw rqb-partsw" style={{ backgroundColor: '#4e79a7' }} />partly assigned</span>
+            <span><i className="sw" style={{ background: '#4e79a7' }} />fully assigned</span>
           </div>
           <RequirementsBoard
-            requirements={visibleReqs} roleColor={roleColor} canEdit={canEdit} roleOptions={roleOptions} axis={axis}
-            availableFor={availableFor} allocatedForReq={allocatedForReq} assigneesForReq={assigneesForReq} onAssign={(r, eng, pct) => assign(r, eng, pct)}
-            onUpdate={updateRequirement} onDelete={removeRequirement}
-            onAdd={(role, fte, start, end) => bulkAddRequirements([{ role, fte: String(fte), start, end }])}
-            planned={gridPlanned}
+            rows={boardRows} roleColor={roleColor} canEdit={canEdit} axis={axis}
+            onOpen={openRow} onAdd={addRequirement}
+            onResizeSide={dragSide} onResetSide={resetSide}
+            sort={boardSort} manualOrder={boardOrder} onReorder={reorderBoard} roleOrder={roleOptions}
           />
         </div>
       )}
@@ -456,13 +589,15 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
           <div className="reqs-head"><h3>Crew schedule{focusRole ? ` — ${focusRole}` : ''}</h3></div>
           <div className="hint">Each row is a resource working on this project. Bars are their allocations here; gaps between bars show when their work on the project pauses.</div>
           <CrewGantt allocations={focusRole ? allocations.filter((a) => (a.role || NO_ROLE) === focusRole) : allocations} engineers={engineers} roleColor={roleColor}
-            axis={axis} loadByEng={dailyLoad} onSelect={(id) => setCrewMember(id)} onEdit={(a) => setEditAlloc(a)} />
+            axis={axis} loadByEng={dailyLoad} onSelect={(id) => setCrewMember(id)} onEdit={(a) => setEditAlloc(a)}
+            onResizeSide={dragSide} onResetSide={resetSide} />
         </div>
       )}
 
       {bulkOpen && project && (
         <BulkRequirementsModal
           projectLabel={`${project.job_number ? project.job_number + ' · ' : ''}${project.name}`}
+          roles={roleOptions} defaultFrom={span?.from} defaultTo={span?.to}
           onClose={() => setBulkOpen(false)}
           onSubmit={bulkAddRequirements}
         />
@@ -472,6 +607,42 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
         <AllocationModal
           value={editAlloc} engineers={engineers} projects={projects} roles={roles} canEdit={canEdit}
           onClose={() => setEditAlloc(null)} onSave={saveAlloc} onDelete={deleteAlloc}
+        />
+      )}
+
+      {editReq && (
+        <RequirementModal
+          key={`${editReq.id}|${editReq.role}|${editReq.start_date}|${editReq.end_date}`}
+          value={editReq} roles={roleOptions} canEdit={canEdit} fromGrid={editReq.id === 0}
+          allocated={allocatedForReq(editReq)} assignees={editReq.id === 0 ? gridAssignees(editReq) : assigneesForReq(editReq)}
+          people={availableFor(editReq).map((o) => ({ id: o.e.id, name: o.e.name + (o.e.is_external ? ' (ext)' : ''), match: o.match, free: o.free,
+            note: (o.free > 0 ? `${o.free}% free` : o.free === 0 ? 'fully booked' : `over ${-o.free}%`) + (o.off ? ' · leave/off' : '') }))}
+          onAssign={(engId, pct) => assign(editReq, engId, pct)}
+          onOpenAssignee={(engId) => openAssignee(editReq, engId)}
+          onClose={() => setEditReq(null)}
+          onSave={(patch) => (editReq.id === 0 ? saveGridReq(editReq, patch) : saveRequirement(editReq, patch))}
+          onDelete={() => { removeRequirement(editReq.id); setEditReq(null); onProjectChanged?.(); }}
+        />
+      )}
+
+      {editLine && (
+        <OpenRoleModal
+          line={editLine} roles={roleOptions} canEdit={canEdit}
+          people={availableForLine(editLine).map((o) => ({ id: o.e.id, name: o.e.name + (o.e.is_external ? ' (ext)' : ''), match: o.match,
+            note: (o.free > 0 ? `${o.free}% free` : o.free === 0 ? 'fully booked' : `over ${-o.free}%`) + (o.off ? ' · leave/off' : '') }))}
+          onClose={() => setEditLine(null)}
+          onSave={(s) => saveOpenRole(editLine, s)}
+          onDelete={() => deleteOpenRole(editLine)}
+        />
+      )}
+
+      {pickItems && (
+        <PickItemModal
+          title={pickItems.title} requirements={pickItems.requirements} allocations={pickItems.allocations} lines={pickItems.lines} engineers={engineers}
+          onPickRequirement={(r) => { setPickItems(null); setEditReq(r); }}
+          onPickAllocation={(a) => { setPickItems(null); setEditAlloc(a); }}
+          onPickLine={(l) => { setPickItems(null); setEditLine(l); }}
+          onClose={() => setPickItems(null)}
         />
       )}
 
@@ -500,58 +671,37 @@ export function Histogram({ projects, engineers, roles, canEdit, initialProjectI
   );
 }
 
-type AvailOpt = { e: { id: number; name: string; is_external: number }; free: number; off: boolean; match: boolean };
-interface BoardDraft { id: number; start: string; end: string; copy: boolean; }
-type DragMode = 'move' | 'resize-l' | 'resize-r';
+const ROW_H = 28; // height of a row on the Required resources board
+// how the board's rows can be ordered ('manual' = as dragged, saved with the project)
+const BOARD_SORTS = ['role', 'task', 'start', 'end', 'fte', 'status', 'manual'] as const;
+type BoardSort = typeof BOARD_SORTS[number];
+const BOARD_SORT_LABEL: Record<BoardSort, string> = { role: 'Role', task: 'Task', start: 'Start date', end: 'End date', fte: 'FTE', status: 'Staffing (short first)', manual: 'Manual (as dragged)' };
 
-// Combined board with draggable bars: move / resize / Ctrl-duplicate / delete / drag-to-add.
-interface PlannedRow { role: string; assigned: { start: string; end: string; fte: number }[]; open: { start: string; end: string; fte: number }[]; people: string[]; }
+// One line of the board: a role doing a task. `segs` = what it needs over time (bars), each with how much of
+// that is assigned and who to; `reqs` / `allocs` / `lines` = the requirements, people's allocations and open
+// roles it is made of.
+interface BoardSeg { start: string; end: string; fte: number; assigned: number; names: string; }
+interface BoardRow {
+  key: string; role: string; task: string; segs: BoardSeg[];
+  peak: number; short: number; start: string; end: string;
+  reqs: Requirement[]; allocs: Allocation[]; lines: RoleLine[];
+}
 
-function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis, availableFor, allocatedForReq, assigneesForReq, onAssign, onUpdate, onDelete, onAdd, planned }: {
-  planned: PlannedRow[]; // what the allocation grid holds beyond the requirements — read-only rows
-  requirements: Requirement[]; roleColor: (role: string) => string; canEdit: boolean; roleOptions: string[]; axis: Axis;
-  availableFor: (r: Requirement) => AvailOpt[]; allocatedForReq: (r: Requirement) => number;
-  assigneesForReq: (r: Requirement) => { id: number; name: string; fte: number }[];
-  onAssign: (r: Requirement, eng: number, pct: number) => void;
-  onUpdate: (id: number, patch: Partial<Requirement>) => void;
-  onDelete: (id: number) => void;
-  onAdd: (role: string, fte: number, start: string, end: string) => void;
+// The Required resources board: one row per line, bars showing its demand; drag the blank strip to add a requirement.
+function RequirementsBoard({ rows, roleColor, canEdit, axis, onOpen, onAdd, onResizeSide, onResetSide, sort, manualOrder, onReorder, roleOrder }: {
+  rows: BoardRow[]; roleColor: (role: string) => string; canEdit: boolean; axis: Axis;
+  onOpen: (row: BoardRow, seg?: BoardSeg) => void; // a line (or one bar of it) was clicked
+  onAdd: (role: string, fte: number, start: string, end: string, thenOpen: boolean) => void;
+  onResizeSide: (e: React.PointerEvent) => void; onResetSide: () => void; // drag / reset the left column's width
+  sort: SortState<BoardSort>; manualOrder: string[]; onReorder: (keys: string[]) => void; roleOrder: string[]; // row order
 }) {
   // shared calendar axis so this lines up with the chart and crew schedule
   const { from, W, x, barW, ticks, DAY_W: dayW } = axis;
 
-  const [draft, setDraft] = useState<BoardDraft | null>(null);
-  const dragRef = useRef<{ id: number; mode: DragMode; startX: number; origStart: string; origEnd: string } | null>(null);
-  const draftMirror = useRef<BoardDraft | null>(null); draftMirror.current = draft;
+  // drag on the blank strip at the bottom = a new requirement over those dates
   const [createDraft, setCreateDraft] = useState<{ a: string; b: string } | null>(null);
   const createRef = useRef<{ left: number; a: string } | null>(null);
   const createMirror = useRef<{ a: string; b: string } | null>(null); createMirror.current = createDraft;
-
-  function beginDrag(e: React.PointerEvent, r: Requirement, mode: DragMode) {
-    if (!canEdit) return; e.preventDefault(); e.stopPropagation();
-    dragRef.current = { id: r.id, mode, startX: e.clientX, origStart: r.start_date, origEnd: r.end_date };
-    setDraft({ id: r.id, start: r.start_date, end: r.end_date, copy: mode === 'move' && (e.ctrlKey || e.metaKey) });
-    window.addEventListener('pointermove', onBarMove);
-    window.addEventListener('pointerup', onBarUp);
-  }
-  function onBarMove(e: PointerEvent) {
-    const d = dragRef.current; if (!d) return;
-    const dx = Math.round((e.clientX - d.startX) / dayW);
-    let s = d.origStart, en = d.origEnd;
-    if (d.mode === 'move') { s = addDays(d.origStart, dx); en = addDays(d.origEnd, dx); }
-    else if (d.mode === 'resize-l') { s = addDays(d.origStart, dx); if (s > en) s = en; }
-    else { en = addDays(d.origEnd, dx); if (en < s) en = s; }
-    setDraft({ id: d.id, start: s, end: en, copy: d.mode === 'move' && (e.ctrlKey || e.metaKey) });
-  }
-  function onBarUp() {
-    window.removeEventListener('pointermove', onBarMove); window.removeEventListener('pointerup', onBarUp);
-    const d = dragRef.current; const cur = draftMirror.current; dragRef.current = null;
-    if (d && cur) {
-      if (cur.copy) { const src = requirements.find((z) => z.id === d.id); if (src) onAdd(src.role || '', src.required_fte, cur.start, cur.end); }
-      else if (cur.start !== d.origStart || cur.end !== d.origEnd) onUpdate(d.id, { start_date: cur.start, end_date: cur.end });
-    }
-    setDraft(null);
-  }
   function beginCreate(e: React.PointerEvent) {
     if (!canEdit) return; e.preventDefault();
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
@@ -568,56 +718,69 @@ function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis
   function onCreateUp() {
     window.removeEventListener('pointermove', onCreateMove); window.removeEventListener('pointerup', onCreateUp);
     const c = createRef.current; const cur = createMirror.current; createRef.current = null;
-    if (c && cur) { const s = cur.a < cur.b ? cur.a : cur.b, en = cur.a < cur.b ? cur.b : cur.a; onAdd('', 1, s, en); }
+    if (c && cur) { const s = cur.a < cur.b ? cur.a : cur.b, en = cur.a < cur.b ? cur.b : cur.a; onAdd('', 1, s, en, true); }
     setCreateDraft(null);
   }
 
-  const sorted = requirements.slice().sort((a, b) => (a.role || NO_ROLE).localeCompare(b.role || NO_ROLE) || (a.start_date < b.start_date ? -1 : 1));
+  // ---- the rows, in the chosen order ----
+  const rank = new Map(roleOrder.map((r, i) => [r, i]));
+  const roleRank = (role: string) => rank.get(role) ?? (role === NO_ROLE ? 1e6 : 1e5);
+  // the default: by role (in the role list's order), then task, then start
+  const byRole = (a: BoardRow, b: BoardRow) => (roleRank(a.role) - roleRank(b.role)) || a.role.localeCompare(b.role) || textCompare(a.task, b.task, 1) || (a.start < b.start ? -1 : a.start > b.start ? 1 : 0);
+  const dir = sort.desc ? -1 : 1;
+  const pos = new Map(manualOrder.map((k, i) => [k, i]));
+  const how: Record<BoardSort, (a: BoardRow, b: BoardRow) => number> = {
+    role: (a, b) => dir * byRole(a, b),
+    task: (a, b) => textCompare(a.task, b.task, dir),
+    start: (a, b) => textCompare(a.start, b.start, dir),
+    end: (a, b) => textCompare(a.end, b.end, dir),
+    fte: (a, b) => dir * (a.peak - b.peak),
+    status: (a, b) => dir * (b.short - a.short),
+    manual: (a, b) => (pos.get(a.key) ?? 1e9) - (pos.get(b.key) ?? 1e9), // lines added since follow, by role
+  };
+  const ordered = rows.slice().sort((a, b) => how[sort.mode](a, b) || byRole(a, b));
+  const dnd = useRowDrag(ordered.map((r) => r.key), onReorder);
+  const fmt = (v: number) => String(Math.round(v * 100) / 100);
 
   return (
     <div className="rqb">
       <div className="rqb-head">
-        <div className="rqb-side">Role &amp; assignment</div>
+        <div className="rqb-side">Role · task<span className="col-resize" onPointerDown={onResizeSide} onDoubleClick={onResetSide} title="Drag to resize this column · double-click to reset" /></div>
         <div className="rqb-track" style={{ width: W, height: 16 }}>
           {ticks.map((t, i) => <span key={i} className="rq-month" style={{ left: t.x }}>{t.label}</span>)}
         </div>
       </div>
-      {!requirements.length && !planned.length && <div className="muted" style={{ padding: '8px 10px' }}>No requirements yet — drag the strip below to add one, or paste a table.</div>}
-      {sorted.map((r) => {
-        const eff = draft && draft.id === r.id ? { start: draft.start, end: draft.end } : { start: r.start_date, end: r.end_date };
+      {!rows.length && <div className="muted" style={{ padding: '8px 10px' }}>No requirements yet — drag the strip below to add one, or paste a table.</div>}
+      {ordered.map((row) => {
+        const color = roleColor(row.role);
+        const label = row.role === NO_ROLE ? 'Any role' : row.role;
+        const short = row.short > 0.005;
+        const made = [row.reqs.length && `${row.reqs.length} requirement${row.reqs.length === 1 ? '' : 's'}`,
+          row.allocs.length && `${new Set(row.allocs.map((a) => a.engineer_id)).size} assigned`,
+          row.lines.length && `${row.lines.length} open role${row.lines.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
         return (
-          <CombinedReqRow key={r.id} r={r} eff={eff} options={availableFor(r)} allocated={allocatedForReq(r)} assignees={assigneesForReq(r)}
-            left={x(eff.start)} width={barW(eff.start, eff.end)} W={W} ticks={ticks} color={roleColor(r.role || NO_ROLE)}
-            dragging={draft?.id === r.id} copy={!!(draft?.id === r.id && draft.copy)} canEdit={canEdit} roleOptions={roleOptions}
-            onAssign={(eng, pct) => onAssign(r, eng, pct)} onUpdate={onUpdate} onDelete={onDelete}
-            beginDrag={(e, mode) => beginDrag(e, r, mode)} />
-        );
-      })}
-      {planned.map((p) => {
-        const both = p.assigned.length > 0 && p.open.length > 0;
-        const H = both ? 58 : 40;
-        const color = roleColor(p.role);
-        const peak = (rs: { fte: number }[]) => Math.max(0, ...rs.map((x) => x.fte));
-        return (
-          <div className="rqb-row rqb-planned" key={'grid-' + p.role}>
-            <div className="rqb-side">
-              <div className="rqb-edit"><b className="rqb-planrole">{p.role === NO_ROLE ? '(unspecified)' : p.role}</b><span className="rqb-gridtag" title="Planned on the Allocation grid, with no requirement entered here for it. Change it on the Allocation grid.">from allocation grid</span></div>
-              <div className="rqb-assignees">
-                {p.assigned.length > 0 && <span className="staff-gap met">assigned up to {peak(p.assigned).toFixed(1)} FTE</span>}
-                {p.open.length > 0 && <span className="staff-gap under">unfilled up to {peak(p.open).toFixed(1)} FTE</span>}
-              </div>
-              {p.people.length > 0 && <div className="rqb-assignees">{p.people.map((n) => <span key={n} className="rqb-chip">{n}</span>)}</div>}
+          <div className={`rqb-row rqb-compact${dnd.cls(row.key)}`} key={row.key} {...dnd.row(row.key)}>
+            <div className="rqb-side rqb-cside" onClick={() => onOpen(row)}
+              title={`${label}${row.task ? ` · ${row.task}` : ''} — up to ${fmt(row.peak)} FTE${row.start ? ` · ${row.start} → ${row.end}` : ''}\n${made}\n${canEdit ? 'Click to edit or assign' : 'Click for details'}`}>
+              {canEdit && <span className="row-grip" {...dnd.grip(row.key)}>⋮⋮</span>}
+              <span className="rqb-crole">{row.role === NO_ROLE ? <i>Any role</i> : row.role}{row.task && <span className="rqb-ctask"> · {row.task}</span>}</span>
+              <span className="rqb-cfte">{fmt(row.peak)} FTE</span>
+              <span className={`staff-gap ${short ? 'under' : 'met'}`}>{short ? `short ${fmt(row.short)}` : 'covered'}</span>
             </div>
-            <div className="rqb-track" style={{ width: W, height: H }}>
+            <div className="rqb-track" style={{ width: W, height: ROW_H }}>
               {ticks.map((t, i) => <div key={i} className="rq-gl" style={{ left: t.x }} />)}
-              {p.assigned.map((b, i) => (
-                <div key={'a' + i} className="rq-bar rqb-planbar" style={{ left: x(b.start), width: barW(b.start, b.end), top: both ? 8 : 11, background: color }}
-                  title={`${b.fte} FTE assigned on the allocation grid · ${b.start} → ${b.end}`}>{b.fte} FTE</div>
-              ))}
-              {p.open.map((b, i) => (
-                <div key={'o' + i} className="rq-bar rqb-planbar open" style={{ left: x(b.start), width: barW(b.start, b.end), top: both ? 32 : 11 }}
-                  title={`${b.fte} FTE unfilled — an open role on the allocation grid · ${b.start} → ${b.end}`}>{b.fte} FTE unfilled</div>
-              ))}
+              {row.segs.map((s, i) => {
+                const unfilled = Math.round((s.fte - s.assigned) * 100) / 100;
+                const state = unfilled <= 0.005 ? 'met' : s.assigned <= 0.005 ? 'under' : 'part';
+                return (
+                  <div key={i} className={`rq-bar rqb-seg ${state}`}
+                    style={{ left: x(s.start), width: barW(s.start, s.end), top: (ROW_H - 18) / 2, backgroundColor: state === 'under' ? shadeFor(color, 'under') : color, color: state === 'under' ? '#1f2733' : '#fff' }}
+                    title={`${fmt(s.fte)} FTE needed · ${fmt(s.assigned)} assigned${s.names ? ` (${s.names})` : ''}${unfilled > 0.005 ? ` · ${fmt(unfilled)} unfilled` : ''}\n${s.start} → ${s.end}\nClick to edit`}
+                    onClick={() => onOpen(row, s)}>
+                    {fmt(s.fte)} FTE{s.names ? ` · ${s.names}` : ''}{state === 'part' ? ` · ${fmt(unfilled)} unfilled` : state === 'under' ? ' · unfilled' : ''}
+                  </div>
+                );
+              })}
             </div>
           </div>
         );
@@ -625,107 +788,19 @@ function RequirementsBoard({ requirements, roleColor, canEdit, roleOptions, axis
       {canEdit && (
         <div className="rqb-row rqb-addrow">
           <div className="rqb-side rqb-addlabel"><b>+ New required role</b><span className="hint">drag the strip to set its dates →</span></div>
-          <div className="rqb-track rqb-create" style={{ width: W, height: 32 }} onPointerDown={beginCreate}>
+          <div className="rqb-track rqb-create" style={{ width: W, height: ROW_H }} onPointerDown={beginCreate}>
             {ticks.map((t, i) => <div key={i} className="rq-gl" style={{ left: t.x }} />)}
-            {createDraft && (() => { const a = createDraft.a < createDraft.b ? createDraft.a : createDraft.b, b = createDraft.a < createDraft.b ? createDraft.b : createDraft.a; return <div className="rqb-create-preview" style={{ left: x(a), width: barW(a, b) }}>new role</div>; })()}
+            {createDraft && (() => { const a = createDraft.a < createDraft.b ? createDraft.a : createDraft.b, b = createDraft.a < createDraft.b ? createDraft.b : createDraft.a; return <div className="rqb-create-preview" style={{ left: x(a), width: barW(a, b), top: 4 }}>new role</div>; })()}
           </div>
         </div>
       )}
-      <datalist id="rq-roles2">{roleOptions.map((r) => <option key={r} value={r} />)}</datalist>
-    </div>
-  );
-}
-
-function CombinedReqRow({ r, eff, options, allocated, assignees, left, width, W, ticks, color, dragging, copy, canEdit, roleOptions, onAssign, onUpdate, onDelete, beginDrag }: {
-  r: Requirement; eff: { start: string; end: string }; options: AvailOpt[]; allocated: number;
-  assignees: { id: number; name: string; fte: number }[];
-  left: number; width: number; W: number; ticks: { x: number; label: string }[]; color: string;
-  dragging: boolean; copy: boolean; canEdit: boolean; roleOptions: string[];
-  onAssign: (eng: number, pct: number) => void; onUpdate: (id: number, patch: Partial<Requirement>) => void; onDelete: (id: number) => void;
-  beginDrag: (e: React.PointerEvent, mode: DragMode) => void;
-}) {
-  const [eng, setEng] = useState<number | ''>('');
-  const [pct, setPct] = useState('100');
-  const [fte, setFte] = useState(String(r.required_fte));
-  const gap = allocated - r.required_fte;          // + = over-allocated, − = short
-  const status: 'under' | 'met' | 'over' = gap < -0.05 ? 'under' : gap > 0.05 ? 'over' : 'met';
-  const shortfall = Math.max(0, -gap);
-  const overBy = Math.max(0, gap);
-  const fill = shadeFor(color, status);
-  const barText = status === 'under' ? '#1f2733' : '#fff'; // dark text on the light (under) tint
-  const BAR_H = 18;
-  const ROW_H = canEdit ? 90 : 46;
-  function pick(id: number) {
-    setEng(id);
-    const o = options.find((z) => z.e.id === id);
-    if (o) setPct(String(Math.max(10, Math.min(100, o.free > 0 ? o.free : 100))));
-  }
-  return (
-    <div className="rqb-row">
-      <div className="rqb-side">
-        <div className="rqb-edit">
-          <select className="rqb-role-input" value={r.role || ''} disabled={!canEdit}
-            onChange={(e) => onUpdate(r.id, { role: e.target.value || null })}>
-            <option value="">Any role</option>
-            {r.role && !roleOptions.includes(r.role) && <option value={r.role}>{r.role} (unlisted)</option>}
-            {roleOptions.map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-          <input className="rqb-fte-input" type="number" min={0} step={0.5} value={fte} disabled={!canEdit} title="FTEs"
-            onChange={(e) => setFte(e.target.value)}
-            onBlur={() => { const v = Number(fte) || 0; if (v !== r.required_fte) onUpdate(r.id, { required_fte: v }); }} />
-          <span className="rqb-fte-label">FTE</span>
-          {canEdit && <button className="btn ghost del rqb-del" title="Delete requirement" onClick={() => onDelete(r.id)}>×</button>}
-        </div>
-        <div className="muted rqb-dates">{eff.start} → {eff.end}</div>
-        <span className={`staff-gap ${status}`}>{status === 'under' ? `short ${shortfall.toFixed(1)} FTE` : status === 'over' ? `over by ${overBy.toFixed(1)} FTE` : `covered (${allocated.toFixed(1)} FTE)`}</span>
-        <div className="rqb-assignees">
-          {assignees.length === 0
-            ? <span className="muted" style={{ fontSize: 11 }}>nobody assigned yet</span>
-            : assignees.map((a) => <span key={a.id} className="rqb-chip" title={`${a.name} — ${a.fte.toFixed(2)} FTE on this role over the window`}>{a.name} <b>{a.fte.toFixed(1)}</b></span>)}
-        </div>
-        {canEdit && (
-          <div className="rqb-pick">
-            <select value={eng} onChange={(e) => pick(Number(e.target.value))}>
-              <option value="" disabled>Pick a resource…</option>
-              {(() => {
-                const optEl = (o: AvailOpt) => (
-                  <option key={o.e.id} value={o.e.id}>
-                    {o.e.name}{o.e.is_external ? ' (ext)' : ''} — {o.free > 0 ? `${o.free}% free` : o.free === 0 ? 'fully booked' : `over ${-o.free}%`}{o.off ? ' · leave/off' : ''}
-                  </option>
-                );
-                const matching = options.filter((o) => o.match);
-                const others = options.filter((o) => !o.match);
-                if (!matching.length) return options.map(optEl); // no role match → flat list
-                return (
-                  <>
-                    <optgroup label={`${r.role} — matching role`}>{matching.map(optEl)}</optgroup>
-                    {others.length > 0 && <optgroup label="Other resources">{others.map(optEl)}</optgroup>}
-                  </>
-                );
-              })()}
-            </select>
-            <input type="number" min={0} max={100} step={5} value={pct} onChange={(e) => setPct(e.target.value)} title="Allocation %" />
-            <button className="btn primary" disabled={!eng} onClick={() => { onAssign(Number(eng), Number(pct) || 0); setEng(''); setPct('100'); }}>Assign</button>
-          </div>
-        )}
-      </div>
-      <div className="rqb-track" style={{ width: W, height: ROW_H }}>
-        {ticks.map((t, i) => <div key={i} className="rq-gl" style={{ left: t.x }} />)}
-        <div className={`rq-bar rqb-bar ${status} ${dragging ? 'dragging' : ''} ${copy ? 'copying' : ''}`}
-          style={{ left, width, top: (ROW_H - BAR_H) / 2, background: fill, color: barText }}
-          title={`${r.required_fte} FTE required · ${allocated.toFixed(1)} allocated · ${status === 'under' ? `short ${shortfall.toFixed(1)}` : status === 'over' ? `over by ${overBy.toFixed(1)}` : 'covered'} · ${eff.start} → ${eff.end}`}
-          onPointerDown={canEdit ? (e) => beginDrag(e, 'move') : undefined}>
-          {canEdit && <div className="rqb-handle l" onPointerDown={(e) => beginDrag(e, 'resize-l')} />}
-          {canEdit && <div className="rqb-handle r" onPointerDown={(e) => beginDrag(e, 'resize-r')} />}
-          {r.required_fte} FTE
-        </div>
-      </div>
     </div>
   );
 }
 
 // Per-resource Gantt for one project: rows = crew, bars = their allocations here (gaps show breaks).
-function CrewGantt({ allocations, engineers, roleColor, axis, loadByEng, onSelect, onEdit }: {
+function CrewGantt({ allocations, engineers, roleColor, axis, loadByEng, onSelect, onEdit, onResizeSide, onResetSide }: {
+  onResizeSide: (e: React.PointerEvent) => void; onResetSide: () => void;
   allocations: Allocation[]; engineers: Engineer[]; roleColor: (role: string) => string; axis: Axis;
   loadByEng: Map<number, Map<string, number>>; onSelect: (engId: number) => void; onEdit: (a: Allocation) => void;
 }) {
@@ -749,7 +824,7 @@ function CrewGantt({ allocations, engineers, roleColor, axis, loadByEng, onSelec
   return (
     <div className="rqb">
       <div className="rqb-head">
-        <div className="rqb-side">Crew member</div>
+        <div className="rqb-side">Crew member<span className="col-resize" onPointerDown={onResizeSide} onDoubleClick={onResetSide} title="Drag to resize this column · double-click to reset" /></div>
         <div className="rqb-track" style={{ width: W, height: 16 }}>{ticks.map((t, i) => <span key={i} className="rq-month" style={{ left: t.x }}>{t.label}</span>)}</div>
       </div>
       {rows.map((row) => {

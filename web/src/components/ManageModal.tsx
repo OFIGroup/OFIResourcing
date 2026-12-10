@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api, compareProjects, Engineer, Manager, Project, Role, ROLE_HELP, ROLE_LABELS, Role4, User } from '../lib/api';
+import { api, compareProjects, Engineer, Manager, Project, Role, ROLE_GROUPS, ROLE_HELP, ROLE_LABELS, Role4, roleGroupOf, User } from '../lib/api';
 import { parseWorkDays } from '../lib/dates';
 import { ProjectModal } from './ProjectModal';
 import { RosterModal } from './RosterModal';
 import { UnlistedRoles } from './UnlistedRoles';
+import { HistoryButton, HistoryList, RecycleBin } from './History';
+import { confirmDialog, promptDialog } from './Dialogs';
 
 const ROLE4: Role4[] = ['leadership', 'manager', 'supervisor', 'employee'];
 
@@ -28,7 +30,7 @@ interface Props {
 }
 
 export function ManageModal(p: Props) {
-  const [tab, setTab] = useState<'engineers' | 'projects' | 'roles' | 'users'>('engineers');
+  const [tab, setTab] = useState<'engineers' | 'projects' | 'roles' | 'history' | 'users'>('engineers');
   const [newRole, setNewRole] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -89,6 +91,7 @@ export function ManageModal(p: Props) {
             <button className={tab === 'engineers' ? 'active' : ''} onClick={() => setTab('engineers')}>Resources ({p.engineers.length})</button>
             <button className={tab === 'projects' ? 'active' : ''} onClick={() => setTab('projects')}>Projects ({p.projects.length})</button>
             <button className={tab === 'roles' ? 'active' : ''} onClick={() => setTab('roles')}>Roles ({p.roles.length})</button>
+            <button className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')} title="Recent changes and the recycle bin">History</button>
             {p.isAdmin && <button className={tab === 'users' ? 'active' : ''} onClick={() => setTab('users')}>Users ({users.length})</button>}
           </div>
 
@@ -139,10 +142,11 @@ export function ManageModal(p: Props) {
                             }}>{l}</button>
                         ))}
                       </span>
+                      <HistoryButton compact scope={{ scope: 'engineer', id: e.id, deep: true }} title={e.name} />
                       <button className="btn ghost" disabled={busy} title="Hide from views, keep the data — restorable below"
                         onClick={() => run(() => p.onUpdateEngineer(e.id, { active: 0 }))}>Archive</button>
                       <button className="btn ghost del" disabled={busy}
-                        onClick={() => { if (confirm(`Remove ${e.name}? This also deletes their allocations.`)) run(() => p.onDeleteEngineer(e.id)); }}>
+                        onClick={async () => { if (await confirmDialog(`Remove ${e.name}? This also deletes their allocations.`)) run(() => p.onDeleteEngineer(e.id)); }}>
                         Remove
                       </button>
                     </div>
@@ -155,9 +159,10 @@ export function ManageModal(p: Props) {
                   {p.engineers.filter((e) => !e.active).slice().sort((a, b) => a.name.localeCompare(b.name)).map((e) => (
                     <div className="manage-row" key={e.id}>
                       <span className="grow">{e.name}{e.role_title ? <span className="muted"> · {e.role_title}</span> : null}</span>
+                      <HistoryButton compact scope={{ scope: 'engineer', id: e.id, deep: true }} title={e.name} />
                       <button className="btn" disabled={busy} onClick={() => run(() => p.onUpdateEngineer(e.id, { active: 1 }))}>Restore</button>
                       <button className="btn ghost del" disabled={busy}
-                        onClick={() => { if (confirm(`Permanently remove ${e.name}? This deletes their allocations too.`)) run(() => p.onDeleteEngineer(e.id)); }}>×</button>
+                        onClick={async () => { if (await confirmDialog(`Permanently remove ${e.name}? This deletes their allocations too.`)) run(() => p.onDeleteEngineer(e.id)); }}>×</button>
                     </div>
                   ))}
                 </details>
@@ -195,13 +200,14 @@ export function ManageModal(p: Props) {
                   <div className="manage-row" key={pr.id}>
                     <span className="grow">{pr.job_number ? <b>{pr.job_number}</b> : <span className="muted">(no #)</span>} {pr.name}
                       {pr.category ? <span className="muted"> · {pr.category}</span> : null}</span>
+                    <HistoryButton compact scope={{ scope: 'project', id: pr.id, deep: true }} title={`${pr.job_number ? pr.job_number + ' · ' : ''}${pr.name}`} />
                     <button className="btn ghost" onClick={() => setEditProject(pr)}>Edit</button>
                     {p.canEdit && <button className="btn ghost" onClick={() => setRosterProject(pr)} title="Set a work/R&R rotation for this project">Roster…</button>}
                     <button className="btn ghost" onClick={() => { setMergeSource(pr); setMergeTarget(''); }}>Merge…</button>
                     <button className="btn ghost" disabled={busy} title="Hide from views, keep the data — restorable below"
                       onClick={() => run(() => p.onUpdateProject(pr.id, { archived: 1 }))}>Archive</button>
                     <button className="btn ghost del" disabled={busy}
-                      onClick={() => { if (confirm(`Remove "${pr.name}"? This also deletes its allocations.`)) run(() => p.onDeleteProject(pr.id)); }}>
+                      onClick={async () => { if (await confirmDialog(`Remove "${pr.name}"? This also deletes its allocations.`)) run(() => p.onDeleteProject(pr.id)); }}>
                       Remove
                     </button>
                   </div>
@@ -213,9 +219,10 @@ export function ManageModal(p: Props) {
                   {p.projects.filter((pr) => pr.archived).slice().sort(compareProjects).map((pr) => (
                     <div className="manage-row" key={pr.id}>
                       <span className="grow">{pr.job_number ? <b>{pr.job_number}</b> : <span className="muted">(no #)</span>} {pr.name}</span>
+                      <HistoryButton compact scope={{ scope: 'project', id: pr.id, deep: true }} title={`${pr.job_number ? pr.job_number + ' · ' : ''}${pr.name}`} />
                       <button className="btn" disabled={busy} onClick={() => run(() => p.onUpdateProject(pr.id, { archived: 0 }))}>Restore</button>
                       <button className="btn ghost del" disabled={busy}
-                        onClick={() => { if (confirm(`Permanently remove "${pr.name}"? This deletes its allocations too.`)) run(() => p.onDeleteProject(pr.id)); }}>×</button>
+                        onClick={async () => { if (await confirmDialog(`Permanently remove "${pr.name}"? This deletes its allocations too.`)) run(() => p.onDeleteProject(pr.id)); }}>×</button>
                     </div>
                   ))}
                 </details>
@@ -258,7 +265,7 @@ export function ManageModal(p: Props) {
 
           {tab === 'roles' && (
             <>
-              <div className="hint">The shared list of role types. Allocations and project requirements pick from this list so they match (e.g. a person tagged the same role the project asks for). Use ▲▼ to set their precedence — that's the order they appear in every role dropdown. Rename to a name that already exists, or use “Merge”, to combine duplicates like “Electrical Engineer” into “Engineer” — that re-tags every allocation &amp; requirement using it.</div>
+              <div className="hint">The shared list of role types. Allocations and project requirements pick from this list so they match (e.g. a person tagged the same role the project asks for). Use ▲▼ to set their precedence — that's the order they appear in every role dropdown. Each role is an <b>Engineering</b> or a <b>Project</b> resource; the Pipeline Overview totals what is required by that group. Rename to a name that already exists, or use “Merge”, to combine duplicates like “Electrical Engineer” into “Engineer” — that re-tags every allocation &amp; requirement using it.</div>
               <div className="manage-list">
                 {p.roles.length === 0 && <div className="muted" style={{ padding: '8px 2px' }}>No roles yet — add some below.</div>}
                 {p.roles.map((role, i) => (
@@ -271,13 +278,18 @@ export function ManageModal(p: Props) {
                     </span>
                     <input className="grow" type="text" defaultValue={role.name} disabled={busy}
                       onBlur={(ev) => { const v = ev.target.value.trim(); if (v && v !== role.name) run(async () => { const r = await api.updateRole(role.id, v); p.onReload(); p.flash(r.merged ? `Merged into "${v}" (re-tagged ${r.allocations} allocation(s), ${r.requirements} requirement(s))` : `Renamed — updated ${r.allocations} allocation(s), ${r.requirements} requirement(s)`); }); }} />
+                    <HistoryButton compact scope={{ scope: 'role', id: role.id }} title={`the ${role.name} role`} />
+                    <select disabled={busy} value={roleGroupOf(role)} title="Resource group — the Pipeline Overview totals demand by it" style={{ width: 118 }}
+                      onChange={(ev) => { const g = ev.target.value; run(async () => { await api.setRoleGroup(role.id, g); p.onReload(); p.flash(`${role.name} is now a ${g.toLowerCase()} resource`); }); }}>
+                      {[...new Set([...ROLE_GROUPS, roleGroupOf(role)])].map((g) => <option key={g} value={g}>{g}</option>)}
+                    </select>
                     <select disabled={busy} value="" title="Merge this role into another"
                       onChange={(ev) => { const into = Number(ev.target.value); if (into) run(async () => { const r = await api.mergeRole(role.id, into); p.onReload(); p.flash(`Merged — re-tagged ${r.allocations} allocation(s), ${r.requirements} requirement(s)`); }); }}>
                       <option value="">Merge into…</option>
                       {p.roles.filter((x) => x.id !== role.id).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                     </select>
                     <button className="btn ghost del" disabled={busy} title="Remove from the list"
-                      onClick={() => { if (confirm(`Remove role "${role.name}" from the list? (allocations keep their current label)`)) run(async () => { await api.deleteRole(role.id); p.onReload(); p.flash('Role removed'); }); }}>×</button>
+                      onClick={async () => { if (await confirmDialog(`Remove role "${role.name}" from the list? (allocations keep their current label)`)) run(async () => { await api.deleteRole(role.id); p.onReload(); p.flash('Role removed'); }); }}>×</button>
                   </div>
                 ))}
               </div>
@@ -290,6 +302,16 @@ export function ManageModal(p: Props) {
               </div>
               <h3 className="ul-title">Roles in use that aren’t in this list</h3>
               <UnlistedRoles key={p.roles.map((r) => r.name).join('|')} roles={p.roles} flash={p.flash} onChanged={p.onReload} />
+            </>
+          )}
+
+          {tab === 'history' && (
+            <>
+              <div className="hint">Every addition, change and deletion is recorded with who made it and when. Each item also has its own <b>🕘 History</b> button — in its dialog, on its row here, and on the Allocation grid and Project demand toolbars. History is kept for 30 days, and deleted items wait in the recycle bin for the same 30 days.</div>
+              <h3 className="ul-title" style={{ marginTop: 6 }}>Recycle bin — deleted in the last 30 days</h3>
+              <RecycleBin flash={p.flash} onRestored={p.onReload} />
+              <h3 className="ul-title">Recent changes — last 30 days</h3>
+              <HistoryList scope={{ scope: 'all' }} onRestored={p.onReload} />
             </>
           )}
 
@@ -332,13 +354,13 @@ export function ManageModal(p: Props) {
                       {ROLE4.map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                     </select>
                     <button className="btn ghost" disabled={busy}
-                      onClick={() => {
-                        const np = prompt(`New password for ${u.name}:`);
+                      onClick={async () => {
+                        const np = await promptDialog(`New password for ${u.name}:`, { title: 'Reset password', inputType: 'password', confirmLabel: 'Change password' });
                         if (np) run(async () => { await api.updateUser(u.id, { password: np }); p.flash('Password changed'); });
                       }}>Reset password</button>
                     <button className="btn ghost del" disabled={busy || u.email === p.currentEmail}
                       title={u.email === p.currentEmail ? "You can't remove your own account" : 'Remove user'}
-                      onClick={() => { if (confirm(`Remove login for ${u.name}?`)) run(async () => { try { await api.deleteUser(u.id); loadUsers(); p.flash('User removed'); } catch (e) { p.flash((e as Error).message, true); } }); }}>×</button>
+                      onClick={async () => { if (await confirmDialog(`Remove login for ${u.name}?`)) run(async () => { try { await api.deleteUser(u.id); loadUsers(); p.flash('User removed'); } catch (e) { p.flash((e as Error).message, true); } }); }}>×</button>
                   </div>
                 ))}
               </div>
@@ -397,7 +419,7 @@ export function ManageModal(p: Props) {
                 onChange={async (ev) => {
                   const f = ev.target.files?.[0]; ev.target.value = '';
                   if (!f) return;
-                  if (!confirm('Import will REPLACE resources, projects and allocations (and any Leave / Unavailability / Requirements sheets in the file). Continue?')) return;
+                  if (!await confirmDialog('Import will REPLACE resources, projects and allocations (and any Leave / Unavailability / Requirements sheets in the file). Continue?')) return;
                   setBusy(true);
                   try {
                     const r = await api.importWorkbook(f, importDetails);

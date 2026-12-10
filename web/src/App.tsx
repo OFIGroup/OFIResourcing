@@ -13,11 +13,12 @@ import { GridView } from './components/GridView';
 import { PrintView } from './components/PrintView';
 import { CostsView } from './components/CostsView';
 import { ForecastReport } from './components/ForecastReport';
+import { useDataChanged } from './components/History';
 import { ProgramOverview } from './components/ProgramOverview';
 import { PipelineReport } from './components/PipelineReport';
 
 // App version — bump this on each release so users can see when it's been updated.
-export const APP_VERSION = '2.7';
+export const APP_VERSION = '2.8';
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -106,6 +107,7 @@ function Planner({ user, onLogout }: { user: User; onLogout: () => void }) {
     Promise.all([api.allocations(from, to), api.leave(from, to), api.unavailability(from, to)])
       .then(([a, l, u]) => { setAllocations(a); setLeave(l); setUnavail(u); });
   }, [rangeStart, rangeEnd]);
+  useDataChanged(() => { loadStatic(); loadWindow(); }); // something was restored from the recycle bin
 
   useEffect(loadStatic, [loadStatic]);
   useEffect(loadWindow, [loadWindow]);

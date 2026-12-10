@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, Role, UnlistedRole } from '../lib/api';
+import { confirmDialog } from './Dialogs';
 
 const BY_DISCIPLINE = '@discipline';
 const ADD_TO_LIST = '@add';
@@ -77,7 +78,7 @@ export function UnlistedRoles({ roles, flash, onChanged }: { roles: Role[]; flas
       <div className="ul-foot">
         <span className="muted">{items.length} name{items.length === 1 ? '' : 's'} not in the list · {chosen.length} with a fix chosen</span>
         <button className="btn primary" disabled={busy || !chosen.length}
-          onClick={() => { if (confirm(`Apply the chosen fix to ${chosen.length} role name${chosen.length === 1 ? '' : 's'}?\n\nThis re-tags the allocations, requirements and role lines using them. It can't be undone from here.`)) run(chosen); }}>
+          onClick={async () => { if (await confirmDialog(`Apply the chosen fix to ${chosen.length} role name${chosen.length === 1 ? '' : 's'}?\n\nThis re-tags the allocations, requirements and role lines using them. It can't be undone from here.`)) run(chosen); }}>
           Apply all {chosen.length} chosen
         </button>
       </div>

@@ -4,7 +4,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-import { db, initSchema, getMeta, setMeta } from './lib/db.js';
+import { db, initSchema, getMeta, setMeta, purgeAudit } from './lib/db.js';
 import { authenticate, hashPassword } from './lib/auth.js';
 import { authRouter } from './routes/auth.js';
 import { engineersRouter } from './routes/engineers.js';
@@ -17,6 +17,8 @@ import { roleLinesRouter } from './routes/roleLines.js';
 import { unavailabilityRouter } from './routes/unavailability.js';
 import { miscRouter } from './routes/misc.js';
 import { importResourcing } from './lib/import-xlsx.js';
+import { auditMiddleware } from './lib/audit.js';
+import { historyRouter } from './routes/history.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -38,6 +40,7 @@ const app = express();
 app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 app.use(authenticate);
+app.use(auditMiddleware); // after authenticate: change history records who made each change
 
 app.use('/api/auth', authRouter);
 app.use('/api/engineers', engineersRouter);
@@ -48,6 +51,7 @@ app.use('/api/requirements', requirementsRouter);
 app.use('/api/roles', rolesRouter);
 app.use('/api/role-lines', roleLinesRouter);
 app.use('/api/unavailability', unavailabilityRouter);
+app.use('/api/history', historyRouter);
 app.use('/api', miscRouter);
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
@@ -61,6 +65,9 @@ if (fs.existsSync(publicDir)) {
     res.sendFile(path.join(publicDir, 'index.html'));
   });
 }
+
+// drop change-history entries older than 30 days, every six hours (also done once at start-up)
+setInterval(() => { try { purgeAudit(); } catch (e) { console.warn('History clean-up failed:', e.message); } }, 6 * 3600 * 1000).unref();
 
 const PORT = process.env.PORT || 4000;
 app.listen(PORT, () => console.log(`OFI Resourcing API listening on http://localhost:${PORT}`));

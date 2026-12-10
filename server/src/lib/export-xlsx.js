@@ -1,5 +1,6 @@
 import xlsx from 'xlsx';
 import { db } from './db.js';
+import { captureKeys, captureLog } from './history-transfer.js';
 
 const MAIN_SHEET = 'OFI Engineering Resourcing';
 
@@ -124,8 +125,8 @@ export function buildWorkbook() {
 
   // ---- Requirements (per-role demand) ----
   const reqs = db.prepare(`SELECT r.*, p.job_number, p.name AS project_name FROM requirements r LEFT JOIN projects p ON p.id = r.project_id ORDER BY p.job_number, r.role, r.start_date`).all();
-  const reqRows = [['Job Number', 'Project', 'Role', 'Required FTE', 'Start Date', 'End Date', 'Note']];
-  for (const r of reqs) reqRows.push([r.job_number, r.project_name, r.role || '(any)', r.required_fte, serial(r.start_date), serial(r.end_date), r.note]);
+  const reqRows = [['Job Number', 'Project', 'Role', 'Required FTE', 'Start Date', 'End Date', 'Note', 'Task']];
+  for (const r of reqs) reqRows.push([r.job_number, r.project_name, r.role || '(any)', r.required_fte, serial(r.start_date), serial(r.end_date), r.note, r.task || null]);
   appendSheet(wb, 'Requirements', reqRows, [4, 5], []);
 
   // ---- Resources (full per-person detail, for a complete backup/restore) ----
@@ -136,14 +137,14 @@ export function buildWorkbook() {
   appendSheet(wb, 'Resources', engRows, [], []);
 
   // ---- Projects (full detail incl. colour/category/deadline) ----
-  const projRows = [['Job Number', 'Project Name', 'PM', 'Site / Client', 'Category', 'Status', 'Hard Deadline', 'Colour', 'Sort Order', 'Brief', 'Confidence %', 'Archived']];
-  for (const p of projects) projRows.push([p.job_number, p.name, p.pm, p.site, p.category, p.status, p.hard_deadline ? serial(p.hard_deadline) : null, p.color, p.sort_order, p.brief || null, p.confidence ?? 100, p.archived ? 'Yes' : null]);
+  const projRows = [['Job Number', 'Project Name', 'PM', 'Site / Client', 'Category', 'Status', 'Hard Deadline', 'Colour', 'Sort Order', 'Brief', 'Confidence %', 'Archived', 'Grid Row Order', 'Demand Row Order']];
+  for (const p of projects) projRows.push([p.job_number, p.name, p.pm, p.site, p.category, p.status, p.hard_deadline ? serial(p.hard_deadline) : null, p.color, p.sort_order, p.brief || null, p.confidence ?? 100, p.archived ? 'Yes' : null, p.grid_order || null, p.demand_order || null]);
   appendSheet(wb, 'Projects', projRows, [6], []);
 
   // ---- Roles (the managed list) ----
   const roles = db.prepare('SELECT * FROM roles ORDER BY sort_order, name').all();
-  const roleRows = [['Role', 'Order']];
-  for (const r of roles) roleRows.push([r.name, r.sort_order]);
+  const roleRows = [['Role', 'Order', 'Group']];
+  for (const r of roles) roleRows.push([r.name, r.sort_order, r.role_group || 'Engineering']);
   appendSheet(wb, 'Roles', roleRows, [], []);
 
   // ---- Project Rates (charge-out $/day per role; role blank = project default) ----
@@ -173,17 +174,27 @@ export function buildWorkbook() {
   appendSheet(wb, 'Delays', delayRows, [2], []);
 
   // ---- Role Lines (planned roles on the allocation grid: open ones carry weekly hours, filled ones name who) ----
-  const lineRows = [['Job Number', 'Project', 'Line', 'Role', 'Filled By', 'Week Start', 'Percent (whole number)']];
+  const lineRows = [['Job Number', 'Project', 'Line', 'Role', 'Filled By', 'Week Start', 'Percent (whole number)', 'Task']];
   const lineWeeks = db.prepare('SELECT * FROM role_line_weeks WHERE line_id = ? AND percent > 0 ORDER BY week_start');
   for (const l of db.prepare(`SELECT l.*, p.job_number, p.name AS project_name, e.name AS engineer_name
                               FROM role_lines l LEFT JOIN projects p ON p.id = l.project_id LEFT JOIN engineers e ON e.id = l.engineer_id
                               ORDER BY p.job_number, p.name, l.id`).all()) {
     const head = [l.job_number, l.project_name, l.id, l.role, l.engineer_name || null];
     const weeks = l.engineer_id ? [] : lineWeeks.all(l.id);
-    if (!weeks.length) lineRows.push([...head, null, null]);
-    for (const w of weeks) lineRows.push([...head, serial(w.week_start), w.percent]);
+    if (!weeks.length) lineRows.push([...head, null, null, l.task || null]);
+    for (const w of weeks) lineRows.push([...head, serial(w.week_start), w.percent, l.task || null]);
   }
   appendSheet(wb, 'Role Lines', lineRows, [5], []);
+
+  // ---- Change history (who changed what), and the keys an import uses to re-attach it to the rebuilt rows ----
+  const histRows = [['At (UTC)', 'Batch', 'User', 'User Name', 'What', 'Kind', 'Table', 'Row Key', 'Action', 'Project ID', 'Resource ID', 'Line ID', 'Before', 'After', 'Restored At']];
+  for (const r of captureLog()) {
+    histRows.push([r.at, r.batch, r.user, r.user_name, r.label, r.kind, r.tbl, String(r.row_key ?? ''), r.action, r.project_id, r.engineer_id, r.line_id, r.old, r.new, r.restored_at]);
+  }
+  appendSheet(wb, 'Change History', histRows, [], []);
+  const keyRows = [['Table', 'ID', 'Signature']];
+  for (const k of captureKeys()) keyRows.push([k.tbl, k.id, k.sig]);
+  appendSheet(wb, 'History Keys', keyRows, [], []);
 
   return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
 }

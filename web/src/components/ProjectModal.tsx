@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, isProspect, Manager, Project, ProjectRate, Role } from '../lib/api';
+import { HistoryButton } from './History';
+import { confirmDialog } from './Dialogs';
 
 interface Props {
   value: Project;
@@ -39,7 +41,7 @@ export function ProjectModal({ value, managers = [], roles = [], categories = []
   const archived = !!p.archived;
   async function toggleArchive() {
     const next = archived ? 0 : 1;
-    if (!archived && !confirm(`Archive "${p.job_number ? p.job_number + ' · ' : ''}${p.name}"? It will be hidden from the timeline, grids and selectors (its allocations too), but kept and can be restored.`)) return;
+    if (!archived && !await confirmDialog(`Archive "${p.job_number ? p.job_number + ' · ' : ''}${p.name}"? It will be hidden from the timeline, grids and selectors (its allocations too), but kept and can be restored.`)) return;
     setBusy(true);
     try {
       await onSave(value.id, { archived: next });
@@ -170,6 +172,7 @@ export function ProjectModal({ value, managers = [], roles = [], categories = []
           )}
         </div>
         <div className="foot">
+          <HistoryButton scope={{ scope: 'project', id: value.id, deep: true }} title={`${value.job_number ? value.job_number + ' · ' : ''}${value.name}`} />
           <button className={`btn ${archived ? 'primary' : 'danger'}`} style={{ marginRight: 'auto' }} disabled={busy} onClick={toggleArchive}
             title={archived ? 'Restore this project to the active views' : 'Hide this project from the working views (reversible)'}>
             {archived ? 'Restore' : 'Archive'}
