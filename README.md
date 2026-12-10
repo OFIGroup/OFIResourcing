@@ -5,6 +5,14 @@ timeline; allocations are bars you can **drag to move**, **drag the edges to res
 **drag onto another engineer to reassign**. Utilisation is computed live, leave overlays the
 schedule, and over-allocated people are flagged in red.
 
+## User manuals
+
+- **[Tutorial](docs/TUTORIAL.md)** — step-by-step lessons for the everyday jobs. Start here.
+- **[Help manual](docs/HELP.md)** — the reference: every screen, control and calculation.
+
+Both are kept up to date with each release; the feature list below is an early summary and the manuals
+are the current description of the app.
+
 Built from your two spreadsheets:
 - `OFI Engineering Resourcing.xlsx` → projects + allocations (imported on first run)
 - `Leave Register.xlsx` → leave model (starts empty; add leave in-app)
@@ -33,7 +41,8 @@ Built from your two spreadsheets:
 - **Fortnight PDF**: a printable team sheet of the next two weeks' upcoming works per engineer,
   with leave/sick shown as blanked-out days (print → Save as PDF).
 - **Filters**: by project or engineer; toggle weekend shading.
-- **Roles**: `admin` and `pm` can edit; `viewer` is read-only.
+- **Access levels**: Leadership / HR and Managers can edit; Supervisors and Employees are view only
+  (see the Help manual).
 - **Multi-user**: log in concurrently; SQLite stores everything on a Docker volume.
 
 ## Run with Docker (recommended)
@@ -84,12 +93,13 @@ Open <http://localhost:5173>.
 Sign in as an admin and open **Manage → Users**. From there you can:
 
 - **Add a login** — name, email, password, and role.
-- **Change a role** — the per-user dropdown (admin / pm / viewer).
+- **Change an access level** — the per-user dropdown (Leadership / HR, Manager, Supervisor, Employee).
 - **Reset a password** — including the admin's own. This is how you change the default
   admin password after first run.
 - **Remove a login** — the `×` (you can't delete yourself or the last admin).
 
-Roles: `admin` (everything incl. user management), `pm` (edit schedule), `viewer` (read-only).
+Access levels: Leadership / HR (everything, including user management), Manager (can edit; sees their
+team and projects), Supervisor and Employee (view only).
 
 The default admin (`admin@ofigroup.com.au` / `admin`, configurable via `ADMIN_EMAIL` /
 `ADMIN_PASSWORD` env on first run) should have its password changed here once you're in.
